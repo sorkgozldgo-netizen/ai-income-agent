@@ -1,0 +1,22 @@
+
+name: Taskmarket v1.0 Setup
+
+on:
+  push:
+    paths:
+      - '.github/workflows/taskmarket.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Install Taskmarket
+        run: |
+          npm install -g --ignore-scripts @lucid-agents/taskmarket@latest
+
+      - name: Check CLI
+        run: taskmarket --help
