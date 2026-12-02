@@ -1,0 +1,161 @@
+name: AI Income Controller v0.8
+"on":
+  push:
+    paths: ['.github/workflows/controller.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: income-agent-controller
+  cancel-in-progress: false
+jobs:
+  controller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Handle authorized Telegram commands
+        run: |
+          python3 - <<'PY'
+          import os, json, time, urllib.request, urllib.error
+
+          token = os.environ['TELEGRAM_BOT_TOKEN']
+          chat = os.environ['TELEGRAM_CHAT_ID'].strip()
+          repo = os.environ['GITHUB_REPOSITORY']
+          base = 'https://api.github.com/repos/' + repo + '/actions/workflows/'
+          link = 'https://github.com/' + repo + '/actions/workflows/'
+          if not token or not chat.isdigit():
+              raise SystemExit('Telegram secrets missing or invalid')
+
+          def api(url, headers, data=None, method='GET'):
+              req = urllib.request.Request(url, headers=headers, method=method,
+                  data=None if data is None else json.dumps(data).encode())
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  raw = r.read()
+                  return json.loads(raw) if raw else {}
+
+          def tg(method, data):
+              result = api('https://api.telegram.org/bot' + token + '/' + method,
+                  {'Content-Type':'application/json'}, data, 'POST')
+              if not result.get('ok'):
+                  raise ValueError('Telegram API rejected request')
+              return result['result']
+
+          def send(text):
+              tg('sendMessage', {'chat_id':chat, 'text':text[:3500],
+                  'link_preview_options':{'is_disabled':True}})
+
+          def gh(file, suffix='', method='GET', data=None):
+              if file not in ('scout.yml','worker.yml','tester.yml'):
+                  raise ValueError('Unknown workflow')
+              return api(base + file + suffix,
+                  {'Authorization':'Bearer ' + os.environ['GH_TOKEN'],
+                   'Accept':'application/vnd.github+json',
+                   'Content-Type':'application/json',
+                   'User-Agent':'Income-Controller'}, data, method)
+
+          menu = ('AI 수익 에이전트 v0.8\n'
+                  '/status 또는 /상태 - 시스템 상태\n'
+                  '/search 또는 /검색 - 일감 탐색 요청\n'
+                  '/test 또는 /검사 - 가상 Python 테스트 요청\n'
+                  '/work 또는 /작업 - 검증된 일감 수동 선택\n'
+                  '/stop 또는 /중지 - 새 탐색 실행 중지\n'
+                  '/resume 또는 /재개 - 탐색 재활성화\n'
+                  '/income 또는 /수익 - 수익 기록 상태\n'
+                  '/help 또는 /도움말 - 메뉴\n'
+                  '명령 확인: 약 10분 간격(지연 가능). 외부 제출·송금 없음.')
+          aliases = {'/상태':'/status','/검색':'/search','/검사':'/test',
+              '/작업':'/work','/중지':'/stop','/재개':'/resume',
+              '/수익':'/income','/도움말':'/help','/start':'/help',
+              '/승인':'/approve'}
+
+          def handle(command):
+              command = aliases.get(command, command)
+              if command == '/help': return menu
+              if command == '/status':
+                  rows = ['AI 수익 에이전트 상태']
+                  for file in ('scout.yml','worker.yml','tester.yml'):
+                      meta = gh(file)
+                      runs = gh(file, '/runs?per_page=1').get('workflow_runs', [])
+                      last = runs[0] if runs else {}
+                      rows.append(file + ': ' + str(meta.get('state','unknown')) +
+                          ' / 최근: ' + str(last.get('conclusion') or last.get('status','없음')))
+                  return '\n'.join(rows)
+              if command in ('/stop','/resume'):
+                  enable = command == '/resume'
+                  gh('scout.yml', '/enable' if enable else '/disable', 'PUT')
+                  state = gh('scout.yml').get('state','unknown')
+                  return ('탐색 워크플로 상태: ' + str(state) +
+                          '\n이미 실행 중인 작업은 취소하지 않습니다. 제어 프로그램은 계속 작동합니다.')
+              if command in ('/search','/test'):
+                  file = 'scout.yml' if command == '/search' else 'tester.yml'
+                  if gh('scout.yml').get('state') != 'active':
+                      return '탐색이 중지 상태입니다. 재개 후 요청하세요.'
+                  if gh(file).get('state') != 'active':
+                      return '대상 프로그램이 비활성화되어 있습니다.'
+                  gh(file, '/dispatches', 'POST', {'ref':'main'})
+                  return '실행 요청 접수. 성공 여부는 실행 기록과 결과 알림에서 확인하세요.\n' + link + file
+              if command == '/work':
+                  return ('실제 일감은 보상, 마감일, AI 허용, 무선입금 조건을 직접 확인한 뒤 '
+                          'Run workflow에서 URL과 승인 체크박스를 입력하세요.\n' + link + 'worker.yml')
+              if command == '/income':
+                  return '자동 수익 원장은 아직 연결되지 않았습니다. 현재 검증된 보상 기록 없음.'
+              if command == '/approve':
+                  return '외부 제출은 아직 지원하지 않습니다. 작업 초안을 직접 검토하세요.'
+              return '지원하지 않는 명령입니다. /help 를 보내세요.'
+
+          def authorized(update):
+              msg = update.get('message', {})
+              c = msg.get('chat', {})
+              sender = msg.get('from', {})
+              try:
+                  fresh = 0 <= time.time() - int(msg.get('date',0)) <= 1800
+              except (ValueError,TypeError):
+                  return False
+              return (fresh and c.get('type') == 'private' and str(c.get('id')) == chat
+                  and str(sender.get('id')) == chat and not sender.get('is_bot')
+                  and not msg.get('forward_origin') and not msg.get('forward_date')
+                  and isinstance(msg.get('text'),str))
+
+          try:
+              if os.environ.get('GITHUB_EVENT_NAME') == 'push':
+                  send(menu)
+                  print('Controller installation notification sent')
+              else:
+                  updates = tg('getUpdates', {'timeout':0,'limit':50,'allowed_updates':['message']})
+                  if not isinstance(updates,list):
+                      raise ValueError('Invalid update response')
+                  # Acknowledge before side effects: avoids replay; a crash may drop a command.
+                  if updates:
+                      tg('getUpdates', {'offset':max(int(u['update_id']) for u in updates)+1,
+                          'timeout':0,'limit':1,'allowed_updates':['message']})
+                  used = set()
+                  processed = 0
+                  for update in updates:
+                      if not authorized(update): continue
+                      command = update['message']['text'].strip()
+                      if not command.startswith('/') or len(command)>40: continue
+                      canonical = aliases.get(command,command)
+                      if canonical in used: continue
+                      used.add(canonical)
+                      if processed >= 6: break
+                      processed += 1
+                      try:
+                          reply = handle(command)
+                      except urllib.error.HTTPError as e:
+                          reply = '명령 처리 실패 (HTTP ' + str(e.code) + '). GitHub 또는 Telegram 권한 확인 필요.'
+                      except Exception:
+                          reply = '명령 처리 실패. 다시 요청하거나 실행 기록을 확인하세요.'
+                      send(reply)
+                  print('Authorized commands processed:', processed)
+          except urllib.error.HTTPError as e:
+              raise SystemExit('Controller HTTP error: ' + str(e.code))
+          except Exception:
+              raise SystemExit('Controller connection or response error')
+          PY
