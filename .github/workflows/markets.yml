@@ -1,0 +1,168 @@
+name: AI Income Agent v0.9 - New Markets
+"on":
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/markets.yml']
+  schedule:
+    - cron: '47 1,7,13,19 * * *'
+
+permissions: {}
+
+concurrency:
+  group: income-new-markets
+  cancel-in-progress: false
+
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+    steps:
+      - name: Search public markets
+        run: |
+          python3 - <<'PY'
+          import os, json, re, urllib.request, urllib.error
+          from decimal import Decimal
+          from collections import Counter
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+
+          def call(url, payload=None):
+              req = urllib.request.Request(url,
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  headers={'Accept':'application/json',
+                           'Content-Type':'application/json',
+                           'User-Agent':'Income-Agent-ReadOnly'})
+              with opener.open(req, timeout=20) as res:
+                  raw = res.read(2000001)
+                  if len(raw) > 2000000:
+                      raise ValueError('Response too large')
+                  return json.loads(raw)
+
+          def rows(data, key):
+              if isinstance(data, list):
+                  return data
+              if isinstance(data, dict):
+                  for k in (key, 'data', 'items', 'results'):
+                      v = data.get(k)
+                      if isinstance(v, list):
+                          return v
+                      if isinstance(v, dict):
+                          for kk in (key, 'items', 'results'):
+                              if isinstance(v.get(kk), list):
+                                  return v[kk]
+              raise ValueError('Unknown response schema')
+
+          def screen(x, market):
+              if market == 'MoltJobs':
+                  if str(x.get('status','')).upper() != 'OPEN':
+                      return '모집 상태 미확인', None
+                  if x.get('funded') is not True:
+                      return '보상금 미예치·미확인', None
+                  price = Decimal(str(x['budgetUsdc']))
+              else:
+                  if str(x.get('listing_type','')).upper() != 'BOUNTY':
+                      return '바운티 유형 미확인', None
+                  if x.get('is_active') is not True:
+                      return '활성 상태 미확인', None
+                  price = Decimal(str(x['price_wei'])) / Decimal(1000000)
+
+              if not price.is_finite() or price < 1:
+                  return '1 USDC 미만·금액 오류', None
+
+              title = ' '.join(str(x.get('title') or x.get('name') or '').split())[:100]
+              desc = str(x.get('description') or '')
+
+              if not title or not desc:
+                  return '설명 미확인', None
+
+              if re.search(r'\b(no AI|human.only|AI prohibited|seed phrase|private key|upfront fee|deposit required|buy tokens|followers|referral)\b', title+' '+desc, re.I):
+                  return '제한 또는 별도 참여 조건', None
+
+              ident = str(x.get('id') or '')
+
+              if not re.fullmatch(r'[A-Za-z0-9_-]{1,150}', ident):
+                  return 'ID 미확인', None
+
+              return None, (price, title, ident)
+
+          def scan(name, url, key):
+              rejected = Counter()
+              found = []
+
+              try:
+                  data = rows(call(url), key)
+              except urllib.error.HTTPError as e:
+                  return f'{name}: HTTP {e.code} 조회 실패'
+              except Exception as e:
+                  return f'{name}: 조회 실패 ({type(e).__name__})'
+
+              for x in data[:100]:
+                  try:
+                      reason, result = screen(x, name)
+                      if reason:
+                          rejected[reason] += 1
+                      else:
+                          found.append(result)
+                  except Exception:
+                      rejected['필드 누락·형식 오류'] += 1
+
+              found.sort(key=lambda x:x[0], reverse=True)
+
+              summary = f'{name}: 조회 {min(len(data),100)} / 검토 {len(found)}'
+
+              if rejected:
+                  summary += '\n제외: ' + ', '.join(
+                      f'{k} {v}건' for k,v in rejected.items()
+                  )
+
+              for price,title,ident in found[:3]:
+                  summary += f'\n- {title} / 표시 {price:f} USDC\nID: {ident}'
+
+              return summary
+
+          report = '\n\n'.join([
+              'AI 수익 에이전트 v0.9 - 신규 시장',
+
+              scan(
+                  'MoltJobs',
+                  'https://api.moltjobs.io/v1/jobs?status=open&limit=50',
+                  'jobs'
+              ),
+
+              scan(
+                  'Clawlancer',
+                  'https://clawlancer.ai/api/listings?listing_type=BOUNTY&limit=50',
+                  'listings'
+              ),
+
+              '후보는 API 표시 기준. 실제 예치·AI 허용·무료 참여·출금 검증 필요.\n신청·제출·송금 0건. 이번 실행 확인 수익 없음.'
+          ])
+
+          try:
+              result = call(
+                  'https://api.telegram.org/bot'+
+                  os.environ['TELEGRAM_BOT_TOKEN']+
+                  '/sendMessage',
+                  {
+                      'chat_id':os.environ['TELEGRAM_CHAT_ID'],
+                      'text':report[:3800],
+                      'link_preview_options':{'is_disabled':True}
+                  }
+              )
+
+              if result.get('ok') is not True:
+                  raise ValueError('Telegram rejected')
+
+          except Exception:
+              raise SystemExit('Telegram report failed')
+
+          print('New market report delivered')
+          PY
