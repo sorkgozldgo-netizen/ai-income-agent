@@ -1,4 +1,4 @@
-name: We Core v0.2.1 - Learning
+name: We Core v0.3 - Learning & Delivery
 "on":
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   we:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 9
     env:
       GOAL: ${{ inputs.goal }}
       MODE: ${{ inputs.mode }}
@@ -34,7 +34,10 @@ jobs:
           python3 - <<'PYCODE'
           import os, json, re, base64, datetime as dt, urllib.request, urllib.error
           from collections import Counter
-          VERSION='We Core v0.2.1 - Learning'
+          import secrets, tempfile, zipfile, pathlib
+          from xml.etree import ElementTree as ET
+          from xml.sax.saxutils import escape
+          VERSION='We Core v0.3 - Learning & Delivery'
           DEST='sorkgozldgo-netizen/we-memory'
           PATH='/contents/learning.json'
           ROLES={'Research':'조사 계획과 필요한 공개 자료 목록','Dev':'코드 초안과 테스트 방법','Analyst':'제공된 자료 기반 계산과 분석','Studio':'번역, 문서 및 콘텐츠 초안','Growth':'사업 및 마케팅 전략 초안'}
@@ -129,7 +132,7 @@ jobs:
               calls+=1
               cfg={'maxOutputTokens':4096}
               if structured: cfg['responseMimeType']='application/json'
-              r=request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',{'Content-Type':'application/json','x-goog-api-key':os.environ['GEMINI_API_KEY']},{'systemInstruction':{'parts':[{'text':BASE+'\n'+role}]},'contents':[{'parts':[{'text':json.dumps(data,ensure_ascii=False)}]}],'generationConfig':cfg},'POST')
+              r=request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',{'Content-Type':'application/json','x-goog-api-key':os.environ['GEMINI_API_KEY']},{'systemInstruction':{'parts':[{'text':BASE+'\n현재 한국 날짜: '+today_kst().isoformat()+'. 작성일은 이 날짜를 사용하고 불필요한 날짜·서명·미확보 인력은 꾸며내지 않는다. 원문에 있는 역사적 날짜는 보존한다.\n'+role}]},'contents':[{'parts':[{'text':json.dumps(data,ensure_ascii=False)}]}],'generationConfig':cfg},'POST')
               candidates=r.get('candidates') if isinstance(r,dict) else None
               if not isinstance(candidates,list) or not candidates or not isinstance(candidates[0],dict): raise ValueError('AI candidates missing')
               c=candidates[0]
@@ -197,11 +200,173 @@ jobs:
                   else: raise AssertionError('public repository accepted')
               finally: gh=original
               print('Offline tests passed: lesson reuse, schema, deduplication, metadata only, public repository guard')
+          W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+          CT = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
+          RELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+          DOCRELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
+          STYLES = f'''<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Malgun Gothic"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="19364F"/><w:sz w:val="36"/></w:rPr></w:style></w:styles>'''
+
+          def document_validate(title, body):
+              title = title.strip(); body = body.replace('\r\n','\n').replace('\r','\n').strip()
+              if not 1 <= len(title) <= 100 or not 1 <= len(body) <= 30000 or '\n' in title or '\t' in title:
+                  raise ValueError('input length')
+              for s in (title, body):
+                  if any(not (c in '\n\t' or 0x20 <= ord(c) <= 0xD7FF or 0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF) for c in s):
+                      raise ValueError('invalid characters')
+                  if re.search(r'AIza[\w-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[\w-]+|sk-[A-Za-z0-9_-]{16,}|\d{8,12}:[A-Za-z0-9_-]{30,}|\b0x[0-9a-fA-F]{64}\b|-----BEGIN .*PRIVATE KEY-----|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b',s):
+                      raise ValueError('possible sensitive data')
+                  for key in ('TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID'):
+                      value=os.getenv(key,'')
+                      if value and value in s: raise ValueError('possible secret')
+              if clean(title)!=title or clean(body)!=body: raise ValueError("possible sensitive data")
+              return title,body
+
+          def paragraph(text, title=False):
+              style='<w:pPr><w:pStyle w:val="Title"/></w:pPr>' if title else ''
+              # Treat input as plain text only. No active links, fields, macros or embedded objects.
+              runs='<w:tab/>'.join('<w:t xml:space="preserve">'+escape(part)+'</w:t>' for part in text.split('\t'))
+              return '<w:p>'+style+'<w:r>'+runs+'</w:r></w:p>'
+
+          def create_files(folder,title,body,stem):
+              title,body=document_validate(title,body)
+              folder=pathlib.Path(folder)
+              disclaimer='We AI Studio | 내부 검토용 초안 · 고객 납품 아님'
+              if not re.fullmatch(r'we-\d{8}-\d+-a\d+',stem): raise ValueError('file identity')
+              txt=folder/(stem+'.txt'); doc=folder/(stem+'.docx')
+              txt.write_text(title+'\n'+disclaimer+'\n\n'+body+'\n',encoding='utf-8')
+              xml=f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}"><w:body>'+paragraph(title,True)+paragraph(disclaimer)+''.join(paragraph(s) for s in body.split('\n'))+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>'
+              with zipfile.ZipFile(doc,'w',zipfile.ZIP_DEFLATED) as z:
+                  for name,data in {'[Content_Types].xml':CT,'_rels/.rels':RELS,'word/document.xml':xml,'word/_rels/document.xml.rels':DOCRELS,'word/styles.xml':STYLES}.items(): z.writestr(name,data)
+              verify_files(txt,doc,title,body)
+              return (txt,doc)
+
+          def verify_files(txt,doc,title,body):
+              if not txt.read_text(encoding='utf-8').startswith(title+'\n') or not txt.read_text(encoding='utf-8').endswith(body+'\n'): raise ValueError('text verification')
+              with zipfile.ZipFile(doc) as z:
+                  if z.testzip() is not None or set(z.namelist())!={'[Content_Types].xml','_rels/.rels','word/document.xml','word/_rels/document.xml.rels','word/styles.xml'}: raise ValueError('document package')
+                  for name in z.namelist(): ET.fromstring(z.read(name))
+                  root=ET.fromstring(z.read('word/document.xml'))
+                  paras=[]
+                  for p in root.findall('.//{'+W+'}p'):
+                      parts=[]
+                      for n in p.iter():
+                          if n.tag=='{'+W+'}t': parts.append(n.text or '')
+                          elif n.tag=='{'+W+'}tab': parts.append('\t')
+                      paras.append(''.join(parts))
+                  if paras[0]!=title or '\n'.join(paras[2:])!=body: raise ValueError('document content verification')
+
+          def verify_chat():
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/getChat',data=json.dumps({'chat_id':chat}).encode(),headers={'Content-Type':'application/json'},method='POST')
+              with opener.open(req,timeout=20) as r:
+                  raw=r.read(1000001)
+                  if len(raw)>1000000: raise ValueError('response too large')
+                  result=json.loads(raw)
+              if result.get('ok') is not True or result.get('result',{}).get('type')!='private' or str(result.get('result',{}).get('id'))!=chat: raise ValueError('private destination required')
+
+          def send_file(path, caption):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              if not re.fullmatch(r'we-\d{8}-\d+-a\d+\.(txt|docx)',path.name): raise ValueError('file not allowed')
+              boundary='WeDelivery'+secrets.token_hex(20)
+              data=[]
+              for key,value in [('chat_id',chat),('caption',caption)]:
+                  data.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+              mime='text/plain; charset=utf-8' if path.suffix=='.txt' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              data.append(f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{path.name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()+path.read_bytes()+b'\r\n')
+              data.append(f'--{boundary}--\r\n'.encode())
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendDocument',data=b''.join(data),headers={'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
+              with opener.open(req,timeout=30) as r:
+                  raw=r.read(1000001)
+                  if len(raw)>1000000: raise ValueError('response too large')
+                  result=json.loads(raw)
+              if result.get('ok') is not True or not isinstance(result.get('result'),dict) or not isinstance(result['result'].get('message_id'),int): raise ValueError('delivery unconfirmed')
+              if str(result['result'].get('chat',{}).get('id'))!=chat or result['result'].get('chat',{}).get('type')!='private': raise ValueError('destination unconfirmed')
+
+
+          KST=dt.timezone(dt.timedelta(hours=9))
+
+          def today_kst():
+              return dt.datetime.now(KST).date()
+
+          def package_review(folder,work,review,day,run_id,attempt):
+              review_valid(review)
+              if review['status']!='PASS': return ()
+              if type(run_id) is not int or type(attempt) is not int or min(run_id,attempt)<1: raise ValueError('run identity')
+              if not 1<=len(work)<=2 or any(w['role'] not in ROLES or not isinstance(w['output'],str) or not w['output'].strip() for w in work): raise ValueError('work invalid')
+              # Preserve reviewed output verbatim; do not substitute dates in historical source material.
+              body='문서 생성일 (KST): '+day.isoformat()+'\nAI 검수: PASS (독립 사실 검증 아님)\n업무 실행 ID: '+str(run_id)+' / 시도 '+str(attempt)+'\n\n'+'\n\n'.join('We '+w['role']+' | 결과물 초안\n'+w['output'] for w in work)
+              return create_files(folder,'We AI Studio | 업무 결과물',body,f'we-{day:%Y%m%d}-{run_id}-a{attempt}')
+
+          def deliver_review(work,review,run_id,attempt):
+              if review['status']!='PASS':
+                  notify('We Delivery | 검수 보류(REVISE): 파일 전송 없음.'); return
+              sent=0
+              try:
+                  if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
+                  with tempfile.TemporaryDirectory() as folder:
+                      files=package_review(folder,work,review,today_kst(),run_id,attempt)
+                      verify_chat()
+                      for file in files:
+                          send_file(file,'We Delivery v0.2 | AI 검수 PASS / 내부 검토용 초안 / 고객 납품 아님')
+                          sent+=1
+              except Exception as e:
+                  notify(f'We Delivery | 전송 확인 {sent}/2건 / 중단 또는 응답 미확인: {reason_for(e)} / 자동 재시도 없음.')
+                  print('Internal delivery incomplete: '+str(sent)+'/2',flush=True)
+                  return
+              notify('We Delivery v0.2 | 내부 파일 전달 2/2 확인. 추가 AI 호출·고객 납품·결제 없음.')
+              print('Internal delivery confirmed: 2/2',flush=True)
+
+          def delivery_selftest():
+              day=dt.date(2026,12,7)
+              work=[{'role':'Studio','output':'가상 예시 & <tag>\nEnglish\ttext\n\n끝'}]
+              review={'status':'PASS','notes':'모의 검사','issues':[]}
+              with tempfile.TemporaryDirectory() as folder:
+                  files=package_review(folder,work,review,day,123,1)
+                  assert len(files)==2 and files[0].name=='we-20261207-123-a1.txt'
+                  assert '문서 생성일 (KST): 2026-12-07' in files[0].read_text()
+                  assert work[0]['output'] in files[0].read_text()
+                  assert not package_review(folder,work,{'status':'REVISE','notes':'보류','issues':['other']},day,123,2)
+                  try: package_review(folder,[{'role':'Studio','output':'person@example.com'}],review,day,123,3)
+                  except ValueError: pass
+                  else: raise AssertionError('sensitive data accepted')
+              # No network or secrets required. Confirm no call on REVISE, and partial failure stops.
+              global notify,verify_chat,send_file
+              old=(notify,verify_chat,send_file); events=[]
+              oldenv={k:os.environ.get(k) for k in ('GITHUB_REPOSITORY','GITHUB_REF')}
+              try:
+                  os.environ['GITHUB_REPOSITORY']='sorkgozldgo-netizen/ai-income-agent'; os.environ['GITHUB_REF']='refs/heads/main'
+                  notify=lambda m:events.append(('notice',m)); verify_chat=lambda:events.append(('chat',None)); send_file=lambda p,c:events.append(('file',p.suffix))
+                  deliver_review(work,{'status':'REVISE','notes':'보류','issues':['other']},123,1)
+                  assert [a for a,b in events]==['notice']; events.clear()
+                  deliver_review(work,review,123,1)
+                  assert [a for a,b in events]==['chat','file','file','notice']; events.clear()
+                  def fail_chat(): raise ValueError('private destination required')
+                  verify_chat=fail_chat
+                  deliver_review(work,review,123,1)
+                  assert [a for a,b in events]==['notice'] and '0/2' in events[0][1]; events.clear()
+                  verify_chat=lambda:None
+                  def fail_second(p,c):
+                      events.append(('file',p.suffix))
+                      if p.suffix=='.docx': raise TimeoutError()
+                  send_file=fail_second
+                  deliver_review(work,review,123,1)
+                  assert [a for a,b in events]==['file','file','notice'] and '1/2' in events[-1][1]
+              finally:
+                  notify,verify_chat,send_file=old
+                  for k,v in oldenv.items():
+                      if v is None: os.environ.pop(k,None)
+                      else: os.environ[k]=v
+              print('Offline delivery tests passed: file contents, date, PASS gate, private chat gate, partial failure, no retry.')
+
+
           def main():
               selftest()
+              delivery_selftest()
               phase('실행 모드 확인')
               if os.getenv('MODE','demo')=='demo':
-                  notify(VERSION+' | 모의 검사 통과\n과거 교훈 적용·검수 유형 저장·중복 제거·원문 제외·공개 저장소 차단 확인. 실제 저장 및 AI 호출 없음.'); return
+                  notify(VERSION+' | 모의 검사 통과\n과거 교훈 적용·검수 유형 저장·중복 제거·원문 제외·공개 저장소 차단 확인. 파일 생성·날짜·검수 보류·전송 차단 모의 검사 통과. 실제 저장·파일 전송 및 AI 호출 없음.'); return
               if os.getenv('MODE')!='live': raise ValueError('mode')
               if os.getenv('FREE_AI')!='true' or not os.getenv('GEMINI_API_KEY'): notify(VERSION+' | 무료 AI 설정 미확인. 실행 보류.'); return
               phase('업무 입력 검사')
@@ -220,9 +385,11 @@ jobs:
               notify(VERSION+' | 총괄 보고\n기존 검수 기록 '+str(len(memory['reviews']))+'건 / 참고 교훈 유형 '+str(len(lessons(memory)))+'개\n담당: '+', '.join(t['role'] for t in tasks)+'\n검수: '+r['status']+' / AI 호출 '+str(calls)+'회\n기억: '+stored+'\n'+final+'\n실제 외부 실행·결제·매출 없음.')
               for w in work: notify('We '+w['role']+' | 결과물 초안\n'+w['output'])
               notify('We Guard | 검수 의견\n'+r['notes']+'\nAI 검수이며 독립적인 사실 검증이 아님.')
+              phase('내부 문서 제작 및 전달')
+              deliver_review(work,r,row['run_id'],row['attempt'])
           if __name__=='__main__':
               import sys
-              if '--offline-test' in sys.argv: selftest()
+              if '--offline-test' in sys.argv: selftest(); delivery_selftest()
               else:
                   try: main()
                   except Exception as e:
