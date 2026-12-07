@@ -1,4 +1,4 @@
-name: We Revenue Tracker v0.1
+name: We Revenue Tracker v0.2
 "on":
   workflow_dispatch:
     inputs:
@@ -32,7 +32,7 @@ jobs:
           import os, json, re, datetime as dt, urllib.request, urllib.error, time
           from collections import Counter
           from concurrent.futures import ThreadPoolExecutor
-          V='We Revenue Tracker v0.1'
+          V='We Revenue Tracker v0.2'
           KST=dt.timezone(dt.timedelta(hours=9))
           REPO='sorkgozldgo-netizen/ai-income-agent'
           NETWORK='eip155:8453'
@@ -42,7 +42,7 @@ jobs:
           RPC='https://mainnet.base.org'
           HASH=re.compile(r'0x[0-9a-f]{64}\Z'); ADDR=re.compile(r'0x[0-9a-f]{40}\Z')
           LIMIT=40
-          PRICES={'json-format':10000,'csv-to-json':10000,'text-deduplicate':10000,'rsi':30000,'moving-average':30000,'volatility':30000,'technical-analysis':50000}
+          PRICES={'json-format':10000,'csv-to-json':10000,'text-deduplicate':10000,'rsi':30000,'moving-average':30000,'volatility':30000,'technical-analysis':50000,'json-shape':10000,'json-flatten':10000,'text-stats':10000}
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*args,**kwargs): return None
           opener=urllib.request.build_opener(NoRedirect())
@@ -142,6 +142,11 @@ jobs:
               log={'address':USDC,'topics':[TRANSFER,'0x'+'0'*24+buyer[2:],'0x'+'0'*24+SELLER[2:]],'data':'0x'+format(30000,'064x'),'transactionHash':tx,'blockHash':bh,'removed':False}
               rec={'transactionHash':tx,'status':'0x1','blockNumber':'0x10','blockHash':bh,'logs':[log]}
               assert match(row,rec,16)==(None,(16,bh,30000))
+              for service in ('json-shape','json-flatten','text-stats'):
+                  item=dict(row,service=service,amount_units=10000)
+                  evidence=dict(rec,logs=[dict(log,data='0x'+format(10000,'064x'))])
+                  assert match(item,evidence,16)==(None,(16,bh,10000))
+                  assert match(dict(item,amount_units=30000),rec,16)[0]
               assert match(row,rec,15)[0]=='최종 확정 대기'
               for bad in [dict(rec,status='0x0'),dict(rec,logs=[]),dict(rec,logs=[dict(log,address=SELLER)]),dict(rec,logs=[dict(log,data='0x'+format(1,'064x'))]),dict(rec,logs=[dict(log,removed=True)]),dict(rec,logs=[log,log])]: assert match(row,bad,16)[0]
               assert match(dict(row,buyer=SELLER),rec,16)[0]
