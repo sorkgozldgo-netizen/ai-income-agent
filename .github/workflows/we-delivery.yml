@@ -1,0 +1,177 @@
+name: We Delivery v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline / sample: send fictional files / draft: public text only'
+        type: choice
+        options: [demo, sample, draft]
+        default: demo
+      title:
+        description: 'Draft mode only. PUBLIC non-sensitive title'
+        type: string
+        required: false
+      body:
+        description: 'Draft mode only. PUBLIC non-sensitive reviewed text'
+        type: string
+        required: false
+      public_text_confirmed:
+        description: 'I confirm draft inputs may be public and contain no customer/private data'
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: we-delivery
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ inputs.mode }}
+      TITLE: ${{ inputs.title }}
+      BODY: ${{ inputs.body }}
+      PUBLIC_TEXT_CONFIRMED: ${{ inputs.public_text_confirmed }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Build and verify internal draft files
+        run: |
+          python3 - <<'PYCODE'
+          import os, re, json, secrets, tempfile, zipfile, pathlib, urllib.request, urllib.error
+          from xml.etree import ElementTree as ET
+          from xml.sax.saxutils import escape
+
+          VERSION = 'We Delivery v0.1'
+          REPO = 'sorkgozldgo-netizen/ai-income-agent'
+          SAMPLE_TITLE = '한영 번역 서비스 납품 예시'
+          SAMPLE_BODY = ('내부 테스트용 가상 번역 샘플입니다. 실제 고객 업무가 아닙니다.\n\n'
+                         '원문: 지금 바로 시작하세요.\n'
+                         '번역: Get started today.\n\n'
+                         '검토 항목: 의미 보존, 영어 자연스러움, 문법 및 구두점.\n'
+                         '한계: AI 보조 초안이며 원어민 감수는 진행하지 않았습니다.')
+          W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+          CT = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'
+          RELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+          DOCRELS = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
+          STYLES = f'''<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Malgun Gothic"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="240"/></w:pPr><w:rPr><w:b/><w:color w:val="19364F"/><w:sz w:val="36"/></w:rPr></w:style></w:styles>'''
+
+          def validate(title, body):
+              title = title.strip(); body = body.replace('\r\n','\n').replace('\r','\n').strip()
+              if not 1 <= len(title) <= 100 or not 1 <= len(body) <= 12000 or '\n' in title or '\t' in title:
+                  raise ValueError('input length')
+              for s in (title, body):
+                  if any(not (c in '\n\t' or 0x20 <= ord(c) <= 0xD7FF or 0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF) for c in s):
+                      raise ValueError('invalid characters')
+                  if re.search(r'AIza[\w-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[\w-]+|sk-[A-Za-z0-9_-]{16,}|\d{8,12}:[A-Za-z0-9_-]{30,}|\b0x[0-9a-fA-F]{64}\b|-----BEGIN .*PRIVATE KEY-----|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b',s):
+                      raise ValueError('possible sensitive data')
+                  for key in ('TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID'):
+                      value=os.getenv(key,'')
+                      if value and value in s: raise ValueError('possible secret')
+              return title,body
+
+          def paragraph(text, title=False):
+              style='<w:pPr><w:pStyle w:val="Title"/></w:pPr>' if title else ''
+              # Treat input as plain text only. No active links, fields, macros or embedded objects.
+              runs='<w:tab/>'.join('<w:t xml:space="preserve">'+escape(part)+'</w:t>' for part in text.split('\t'))
+              return '<w:p>'+style+'<w:r>'+runs+'</w:r></w:p>'
+
+          def create_files(folder,title,body):
+              title,body=validate(title,body)
+              folder=pathlib.Path(folder)
+              disclaimer='We AI Studio | 내부 검토용 초안 · 고객 납품 아님'
+              txt=folder/'we-draft.txt'; doc=folder/'we-draft.docx'
+              txt.write_text(title+'\n'+disclaimer+'\n\n'+body+'\n',encoding='utf-8')
+              xml=f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}"><w:body>'+paragraph(title,True)+paragraph(disclaimer)+''.join(paragraph(s) for s in body.split('\n'))+'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>'
+              with zipfile.ZipFile(doc,'w',zipfile.ZIP_DEFLATED) as z:
+                  for name,data in {'[Content_Types].xml':CT,'_rels/.rels':RELS,'word/document.xml':xml,'word/_rels/document.xml.rels':DOCRELS,'word/styles.xml':STYLES}.items(): z.writestr(name,data)
+              verify_files(txt,doc,title,body)
+              return (txt,doc)
+
+          def verify_files(txt,doc,title,body):
+              if not txt.read_text(encoding='utf-8').startswith(title+'\n') or not txt.read_text(encoding='utf-8').endswith(body+'\n'): raise ValueError('text verification')
+              with zipfile.ZipFile(doc) as z:
+                  if z.testzip() is not None or set(z.namelist())!={'[Content_Types].xml','_rels/.rels','word/document.xml','word/_rels/document.xml.rels','word/styles.xml'}: raise ValueError('document package')
+                  for name in z.namelist(): ET.fromstring(z.read(name))
+                  root=ET.fromstring(z.read('word/document.xml'))
+                  paras=[]
+                  for p in root.findall('.//{'+W+'}p'):
+                      parts=[]
+                      for n in p.iter():
+                          if n.tag=='{'+W+'}t': parts.append(n.text or '')
+                          elif n.tag=='{'+W+'}tab': parts.append('\t')
+                      paras.append(''.join(parts))
+                  if paras[0]!=title or '\n'.join(paras[2:])!=body: raise ValueError('document content verification')
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+
+          def verify_chat():
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/getChat',data=json.dumps({'chat_id':chat}).encode(),headers={'Content-Type':'application/json'},method='POST')
+              with opener.open(req,timeout=20) as r:
+                  raw=r.read(1000001)
+                  if len(raw)>1000000: raise ValueError('response too large')
+                  result=json.loads(raw)
+              if result.get('ok') is not True or result.get('result',{}).get('type')!='private' or str(result.get('result',{}).get('id'))!=chat: raise ValueError('private destination required')
+
+          def send_file(path, caption):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              if path.name not in ('we-draft.txt','we-draft.docx'): raise ValueError('file not allowed')
+              boundary='WeDelivery'+secrets.token_hex(20)
+              data=[]
+              for key,value in [('chat_id',chat),('caption',caption)]:
+                  data.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+              mime='text/plain; charset=utf-8' if path.suffix=='.txt' else 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              data.append(f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{path.name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()+path.read_bytes()+b'\r\n')
+              data.append(f'--{boundary}--\r\n'.encode())
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendDocument',data=b''.join(data),headers={'Content-Type':'multipart/form-data; boundary='+boundary},method='POST')
+              with opener.open(req,timeout=30) as r:
+                  raw=r.read(1000001)
+                  if len(raw)>1000000: raise ValueError('response too large')
+                  result=json.loads(raw)
+              if result.get('ok') is not True or not isinstance(result.get('result'),dict) or not isinstance(result['result'].get('message_id'),int): raise ValueError('delivery unconfirmed')
+              if str(result['result'].get('chat',{}).get('id'))!=chat or result['result'].get('chat',{}).get('type')!='private': raise ValueError('destination unconfirmed')
+
+          def selftest():
+              with tempfile.TemporaryDirectory() as d:
+                  create_files(d,'Test & <sample>','한글 & <tag>\nEnglish\ttext\n\n끝')
+                  create_files(d,SAMPLE_TITLE,SAMPLE_BODY)
+              for title,body in [('','x'),('title','\x00'),('title','x'*12001),('title','person@example.com'),('title','-----BEGIN PRIVATE KEY-----')]:
+                  try: validate(title,body)
+                  except ValueError: continue
+                  raise AssertionError('invalid input accepted')
+              print('Offline tests passed: TXT/DOCX contents, XML escaping, Korean text, invalid input guard.')
+
+          def main():
+              selftest()
+              mode=os.getenv('MODE','demo')
+              if mode=='demo':
+                  print(VERSION+' | 모의 검사 통과 / 파일 생성·내용 일치 확인 / 실제 전송 없음'); return
+              if mode not in ('sample','draft'): raise ValueError('mode')
+              if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
+              if mode=='sample': title,body=SAMPLE_TITLE,SAMPLE_BODY
+              else:
+                  if os.getenv('PUBLIC_TEXT_CONFIRMED')!='true': raise ValueError('public input confirmation required')
+                  title,body=os.getenv('TITLE',''),os.getenv('BODY','')
+              with tempfile.TemporaryDirectory() as d:
+                  paths=create_files(d,title,body)
+                  verify_chat()
+                  sent=0
+                  for p in paths:
+                      try: send_file(p,VERSION+' | 내부 검토용 '+('샘플' if mode=='sample' else '초안')+' / '+p.suffix[1:].upper()+' / 외부 고객 납품 아님')
+                      except Exception as e:
+                          reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                          raise SystemExit(f'전송 확인 {sent}/2건 / 다음 전송 결과 미확인: {reason} / 자동 재시도 없음')
+                      sent+=1; print(f'Internal Telegram document confirmed: {sent}/2')
+              print(VERSION+' | 내부 파일 전달 2/2 확인 / AI 호출·고객 납품·결제 없음')
+
+          if __name__=='__main__':
+              try: main()
+              except Exception as e:
+                  reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                  raise SystemExit('We Delivery stopped: '+reason)
+          PYCODE
