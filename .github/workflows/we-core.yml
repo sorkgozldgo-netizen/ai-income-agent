@@ -1,4 +1,4 @@
-name: We Core v0.2 - Learning
+name: We Core v0.2.1 - Learning
 "on":
   workflow_dispatch:
     inputs:
@@ -34,7 +34,7 @@ jobs:
           python3 - <<'PYCODE'
           import os, json, re, base64, datetime as dt, urllib.request, urllib.error
           from collections import Counter
-          VERSION='We Core v0.2 - Learning'
+          VERSION='We Core v0.2.1 - Learning'
           DEST='sorkgozldgo-netizen/we-memory'
           PATH='/contents/learning.json'
           ROLES={'Research':'조사 계획과 필요한 공개 자료 목록','Dev':'코드 초안과 테스트 방법','Analyst':'제공된 자료 기반 계산과 분석','Studio':'번역, 문서 및 콘텐츠 초안','Growth':'사업 및 마케팅 전략 초안'}
@@ -45,7 +45,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def request(url,headers,body=None,method='GET'):
               req=urllib.request.Request(url,headers=headers,method=method,data=None if body is None else json.dumps(body,ensure_ascii=False).encode())
-              with opener.open(req,timeout=25) as r:
+              with opener.open(req,timeout=45) as r:
                   raw=r.read(1500001)
                   if len(raw)>1500000: raise ValueError('response too large')
                   return json.loads(raw)
@@ -74,7 +74,9 @@ jobs:
               return data
           def load(token):
               if not token: raise ValueError('memory token missing')
+              phase('비공개 저장소 확인')
               verify(token)
+              phase('학습 기록 조회')
               try: r=gh(PATH+'?ref=main',token)
               except urllib.error.HTTPError as e:
                   if e.code==404: return empty(),None
@@ -110,18 +112,37 @@ jobs:
                   if r.get('ok') is not True: raise ValueError('telegram failed')
                   s=s[1800:]
           calls=0
+          stage='초기화'
+          def phase(label):
+              global stage
+              stage=label
+              print('We stage: '+label,flush=True)
+          SAFE_ERRORS={'response too large','invalid path','write path','private repository required','learning schema','record schema','run identity','duplicate','roles','review values','inconsistent review','date','memory token missing','file metadata','commit unconfirmed','telegram configuration','telegram failed','call limit','invalid output','plan','assignment','review','mode','invalid or sensitive goal','AI JSON invalid','AI candidates missing','AI content missing','AI finish MAX_TOKENS','AI finish SAFETY','AI finish RECITATION','AI finish OTHER','AI finish unknown'}
+          def reason_for(e):
+              if isinstance(e,urllib.error.HTTPError): return 'HTTP '+str(e.code)
+              if isinstance(e,ValueError) and str(e) in SAFE_ERRORS: return str(e)
+              if isinstance(e,json.JSONDecodeError): return 'JSON decode error'
+              return type(e).__name__
           def ai(role,data,structured=False):
               global calls
               if calls>=5: raise ValueError('call limit')
               calls+=1
-              cfg={'maxOutputTokens':1600 if structured else 2200}
+              cfg={'maxOutputTokens':4096}
               if structured: cfg['responseMimeType']='application/json'
               r=request('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent',{'Content-Type':'application/json','x-goog-api-key':os.environ['GEMINI_API_KEY']},{'systemInstruction':{'parts':[{'text':BASE+'\n'+role}]},'contents':[{'parts':[{'text':json.dumps(data,ensure_ascii=False)}]}],'generationConfig':cfg},'POST')
-              c=r['candidates'][0]
-              if c.get('finishReason')!='STOP': raise ValueError('incomplete AI output')
-              out='\n'.join(p.get('text','') for p in c['content']['parts'] if not p.get('thought')).strip()
+              candidates=r.get('candidates') if isinstance(r,dict) else None
+              if not isinstance(candidates,list) or not candidates or not isinstance(candidates[0],dict): raise ValueError('AI candidates missing')
+              c=candidates[0]
+              finish=c.get('finishReason')
+              if finish!='STOP': raise ValueError('AI finish '+(finish if finish in ('MAX_TOKENS','SAFETY','RECITATION','OTHER') else 'unknown'))
+              content=c.get('content')
+              parts=content.get('parts') if isinstance(content,dict) else None
+              if not isinstance(parts,list): raise ValueError('AI content missing')
+              out='\n'.join(p['text'] for p in parts if isinstance(p,dict) and isinstance(p.get('text'),str) and not p.get('thought')).strip()
               if not out or len(out)>12000: raise ValueError('invalid output')
-              return json.loads(out) if structured else out
+              if not structured: return out
+              try: return json.loads(out)
+              except json.JSONDecodeError: raise ValueError('AI JSON invalid') from None
           def plan_valid(p):
               if not isinstance(p,dict) or not isinstance(p.get('tasks'),list) or not 1<=len(p['tasks'])<=2: raise ValueError('plan')
               used=set()
@@ -134,12 +155,19 @@ jobs:
               if (r['status']=='PASS') != (not r['issues']): raise ValueError('inconsistent review')
               return r
           def orchestrate(goal,model,memory):
+              phase('AI 업무 배정')
               p=model('We Core: 최대 2명의 담당자에게 배정. JSON {"tasks":[{"role":"Research|Dev|Analyst|Studio|Growth 중 하나","task":"구체적인 결과물"}]}',{'goal':goal,'past_lessons':lessons(memory)},True)
+              phase('업무 배정 형식 검사')
               tasks=plan_valid(p); work=[]
               for t in tasks:
+                  phase('AI 실무 '+t['role'])
                   out=model('We '+t['role']+': '+ROLES[t['role']]+'. 실행하지 말고 실제 사용할 수 있는 초안을 작성. 최대 4500자.',{'goal':goal,'assignment':t['task'],'past_lessons':lessons(memory,[t['role']])})
                   work.append({'role':t['role'],'output':out})
-              r=review_valid(model('We Guard: 독립 AI 검수. 핵심 누락이나 불확실성이 있으면 REVISE. JSON {"status":"PASS 또는 REVISE","notes":"검수 의견","issues":[]} 반환. PASS면 issues 빈 배열. REVISE면 다음 유형 중 하나 이상: '+', '.join(LESSONS)+'. 외부 검증은 하지 않았음을 명시.',{'goal':goal,'work':work,'past_lessons':lessons(memory,[t['role'] for t in tasks])},True))
+              phase('AI 검수')
+              r=model('We Guard: 독립 AI 검수. 핵심 누락이나 불확실성이 있으면 REVISE. JSON {"status":"PASS 또는 REVISE","notes":"검수 의견","issues":[]} 반환. PASS면 issues 빈 배열. REVISE면 다음 유형 중 하나 이상: '+', '.join(LESSONS)+'. 외부 검증은 하지 않았음을 명시.',{'goal':goal,'work':work,'past_lessons':lessons(memory,[t['role'] for t in tasks])},True)
+              phase('검수 응답 형식 검사')
+              r=review_valid(r)
+              phase('AI 총괄 보고 작성')
               final=model('We Core: 업무 결과와 검수 의견을 종합하여 확인된 결과, 한계, 다음 행동을 작성. REVISE면 완료로 표시하지 않는다.',{'goal':goal,'work':work,'review':r})
               return tasks,work,r,final
           def make_row(tasks,r,run_id,attempt,date):
@@ -171,19 +199,24 @@ jobs:
               print('Offline tests passed: lesson reuse, schema, deduplication, metadata only, public repository guard')
           def main():
               selftest()
+              phase('실행 모드 확인')
               if os.getenv('MODE','demo')=='demo':
                   notify(VERSION+' | 모의 검사 통과\n과거 교훈 적용·검수 유형 저장·중복 제거·원문 제외·공개 저장소 차단 확인. 실제 저장 및 AI 호출 없음.'); return
               if os.getenv('MODE')!='live': raise ValueError('mode')
               if os.getenv('FREE_AI')!='true' or not os.getenv('GEMINI_API_KEY'): notify(VERSION+' | 무료 AI 설정 미확인. 실행 보류.'); return
+              phase('업무 입력 검사')
               goal=os.getenv('GOAL','').strip()
               if not 5<=len(goal)<=2000 or clean(goal)!=goal: raise ValueError('invalid or sensitive goal')
               token=os.getenv('MEMORY_TOKEN',''); memory,sha=load(token)
               tasks,work,r,final=orchestrate(goal,ai,memory)
+              phase('검수 기록 생성')
               row=make_row(tasks,r,int(os.environ['GITHUB_RUN_ID']),int(os.environ['GITHUB_RUN_ATTEMPT']),dt.datetime.now(dt.timezone.utc).date().isoformat())
               data=append(memory,row); stored='기존 기록 유지'
               if data!=memory:
+                  phase('비공개 학습 기록 저장')
                   try: save(token,data,sha); stored='저장 확인 / '+str(len(data['reviews']))+'건'
-                  except Exception: stored='저장 미확인 / 재시도 없음'
+                  except Exception as e: stored='저장 미확인 / '+reason_for(e)+' / 재시도 없음'
+              phase('텔레그램 결과 보고')
               notify(VERSION+' | 총괄 보고\n기존 검수 기록 '+str(len(memory['reviews']))+'건 / 참고 교훈 유형 '+str(len(lessons(memory)))+'개\n담당: '+', '.join(t['role'] for t in tasks)+'\n검수: '+r['status']+' / AI 호출 '+str(calls)+'회\n기억: '+stored+'\n'+final+'\n실제 외부 실행·결제·매출 없음.')
               for w in work: notify('We '+w['role']+' | 결과물 초안\n'+w['output'])
               notify('We Guard | 검수 의견\n'+r['notes']+'\nAI 검수이며 독립적인 사실 검증이 아님.')
@@ -193,8 +226,9 @@ jobs:
               else:
                   try: main()
                   except Exception as e:
-                      reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
-                      try: notify(VERSION+' | 중단: '+reason+' / AI 호출 시도 '+str(calls)+'회 / 자동 재시도 없음.')
+                      reason=reason_for(e)
+                      print('실패 단계: '+stage+' / 원인: '+reason+' / AI 호출 시도 '+str(calls)+'회',flush=True)
+                      try: notify(VERSION+' | 중단\n단계: '+stage+'\n원인: '+reason+' / AI 호출 시도 '+str(calls)+'회 / 자동 재시도 없음.')
                       except Exception: pass
                       raise SystemExit('We Core stopped: '+reason)
           PYCODE
