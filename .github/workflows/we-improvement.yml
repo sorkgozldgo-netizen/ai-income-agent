@@ -1,0 +1,202 @@
+name: We Improvement v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline tests / live: current state and memory comparison'
+        type: choice
+        options: [demo, live]
+        default: demo
+  schedule:
+    - cron: '13 1 * * *'
+permissions:
+  actions: read
+concurrency:
+  group: we-improvement
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: ${{ github.event_name != 'schedule' || vars.WE_MEMORY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      GH_TOKEN: ${{ github.token }}
+      MEMORY_TOKEN: ${{ secrets.WE_MEMORY_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Compare current execution state with private memory (read only)
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, base64, datetime as dt, urllib.request, urllib.error
+
+          VERSION = 'We Improvement v0.1'
+          SOURCE = 'sorkgozldgo-netizen/ai-income-agent'
+          DEST = 'sorkgozldgo-netizen/we-memory'
+          UTC = dt.timezone.utc
+          KST = dt.timezone(dt.timedelta(hours=9))
+          # Tolerances, not guarantees of GitHub schedule delivery.
+          FILES = {
+              'controller.yml': ('지휘센터', 90),
+              'scout.yml': ('일감 탐색', 840),
+              'markets.yml': ('다른 시장 탐색', 840),
+              'we-auto-submit.yml': ('자동 제출', 840),
+              'we-revenue-dashboard.yml': ('통합 수익 관제', 1560),
+              'we-core.yml': ('We Core', None),
+              'we-memory.yml': ('We Memory', 1560),
+              'we-intelligence.yml': ('We Intelligence', 3000),
+          }
+          MEMORY_FILES = set(list(FILES)[:6])
+          FAIL = {'failure','timed_out','startup_failure','action_required'}
+          CONCLUSIONS = FAIL | {'success','cancelled','skipped','neutral','stale'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs): return None
+          opener = urllib.request.build_opener(NoRedirect())
+
+          def request(url, headers, body=None):
+              req = urllib.request.Request(url, headers=headers, data=None if body is None else json.dumps(body,ensure_ascii=False).encode())
+              with opener.open(req, timeout=12) as response:
+                  raw = response.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response too large')
+                  return json.loads(raw)
+
+          def gh(repo, suffix, token):
+              if repo not in (SOURCE, DEST) or not token: raise ValueError('invalid GitHub scope')
+              if repo == DEST and suffix not in ('','/contents/operations.json?ref=main'): raise ValueError('invalid memory path')
+              if repo == SOURCE and suffix not in {s for f in FILES for s in ('/actions/workflows/'+f, '/actions/workflows/'+f+'/runs?per_page=5')}: raise ValueError('invalid workflow path')
+              return request('https://api.github.com/repos/'+repo+suffix, {'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'We-Improvement'})
+
+          def timestamp(s, now):
+              if not isinstance(s,str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',s): raise ValueError('timestamp')
+              t=dt.datetime.strptime(s,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=UTC)
+              if t>now+dt.timedelta(minutes=5): raise ValueError('future timestamp')
+              return t
+
+          def read_memory(token, now):
+              meta=gh(DEST,'',token)
+              if meta.get('full_name','').lower()!=DEST or meta.get('private') is not True or meta.get('visibility')!='private' or meta.get('default_branch')!='main': raise ValueError('private main repository required')
+              file=gh(DEST,'/contents/operations.json?ref=main',token)
+              if file.get('type')!='file' or file.get('encoding')!='base64': raise ValueError('memory file format')
+              data=json.loads(base64.b64decode(file['content']))
+              return validate_memory(data,now)
+
+          def validate_memory(data,now):
+              if not isinstance(data,dict) or data.get('schema')!=1 or not isinstance(data.get('runs'),list) or len(data['runs'])>300: raise ValueError('memory schema')
+              latest={}; seen=set(); counts={}
+              for r in data['runs']:
+                  if not isinstance(r,dict) or set(r)!={'workflow','id','attempt','conclusion','updated_at'}: raise ValueError('memory row')
+                  f=r['workflow']; i=r['id']; a=r['attempt']
+                  if f not in MEMORY_FILES or type(i) is not int or i<=0 or type(a) is not int or a<=0 or r['conclusion'] not in CONCLUSIONS: raise ValueError('memory values')
+                  t=timestamp(r['updated_at'],now); k=(f,i,a)
+                  if k in seen: raise ValueError('duplicate memory')
+                  seen.add(k); counts[f]=counts.get(f,0)+1
+                  if counts[f]>50: raise ValueError('retention')
+                  if f not in latest or (t,i,a)>latest[f]: latest[f]=(t,i,a)
+              return latest
+
+          def live_state(f,token,now):
+              path='/actions/workflows/'+f
+              meta=gh(SOURCE,path,token)
+              if meta.get('path')!='.github/workflows/'+f or not isinstance(meta.get('state'),str): raise ValueError('workflow metadata')
+              data=gh(SOURCE,path+'/runs?per_page=5',token).get('workflow_runs')
+              if not isinstance(data,list): raise ValueError('runs schema')
+              rows=[]
+              for r in data:
+                  if not isinstance(r,dict) or r.get('path')!='.github/workflows/'+f or type(r.get('id')) is not int or type(r.get('run_attempt')) is not int or not isinstance(r.get('status'),str): raise ValueError('run fields')
+                  c=r.get('conclusion'); status=r['status']
+                  if status=='completed' and c not in CONCLUSIONS: raise ValueError('run conclusion')
+                  rows.append((timestamp(r['updated_at'],now),r['id'],r['run_attempt'],status,c))
+              return meta['state'],sorted(rows,reverse=True)
+
+          def minutes(t,now): return max(0,int((now-t).total_seconds()/60))
+          def age(t,now):
+              m=minutes(t,now); return f'{m//60}시간 {m%60}분 전'
+
+          def diagnose(f,state,rows,mem,now):
+              name,limit=FILES[f]; issues=[]
+              if state!='active': issues.append((0,name+' 비활성 또는 상태 이상: Actions 설정 확인'))
+              if not rows:
+                  return name+': 실행 기록 없음',issues+[(1,name+' 실행 이력 확인 필요')]
+              t,i,a,status,c=rows[0]
+              line=f'{name}: {c if status=="completed" else status} / {age(t,now)}'
+              if status!='completed':
+                  if minutes(t,now)>60: issues.append((1,name+' 실행 상태 갱신 지연: 대기/실행 로그 확인'))
+              else:
+                  if c in FAIL: issues.append((0,name+' 최근 실행 실패: 로그 확인 후 수정 검토'))
+                  elif c!='success': issues.append((1,name+' 최근 성공 외 상태: 실행 조건 확인'))
+                  if limit is not None and minutes(t,now)>limit:
+                      issues.append((1,name+' 실제 최신 실행 기록 지연: 예약 실행/서비스 상태 확인 (원인 미확정)'))
+              completed=[r for r in rows if r[3]=='completed']
+              if f in MEMORY_FILES and completed and mem is not None:
+                  newest=completed[0][:3]; old=mem.get(f)
+                  if old is None or newest>old:
+                      line+=' / 기억 미동기화'
+                      # A scheduled memory sync is only twice daily; report pending data separately.
+                      if old is None or minutes(newest[0],now)>840: issues.append((2,name+' 기억 갱신 필요: Memory sync 확인'))
+                  else: line+=' / 기억 최신'
+              return line,issues
+
+          def analyse(now,mem,states):
+              lines=[]; issues=[]
+              if mem is None: issues.append((1,'Memory 조회 실패: 비공개 저장소 및 인증 설정 확인'))
+              for f in FILES:
+                  item=states.get(f)
+                  if item is None:
+                      lines.append(FILES[f][0]+': 조회 실패')
+                      issues.append((1,FILES[f][0]+' 상태 조회 실패: 권한 또는 API 확인')); continue
+                  line,found=diagnose(f,*item,mem,now); lines.append(line); issues+=found
+              tasks=[f'{n}. {s}' for n,(_,s) in enumerate(sorted(set(issues)),1)] or ['현재 조회 범위에서 긴급 운영 이상 없음.']
+              return '\n'.join([VERSION+' | 자가 진단',now.astimezone(KST).strftime('%Y-%m-%d %H:%M KST'),f'최신 상태 조회 {sum(v is not None for v in states.values())}/{len(FILES)}개 / 기억 '+('조회 성공' if mem is not None else '미확인'),'','[실행 상태]',*lines,'','[개선 우선순위]',*tasks[:8],'','[사업 성과는 별도 확인]','주문·납품·수익·실제 제출·서버 인증 지표는 이 자료에서 미확인. 다음 개선 과제: 실측 지표 수집 및 안전한 주문 연결.','예약 지연 기준은 운영용 경보 기준이며 원인 확정이 아님. 실행 성공은 수익이 아님.','이번 실행: AI 호출·코드 변경·재실행 요청·주문·제출·결제·송금 없음.'])
+
+          def notify(message):
+              token=os.environ['TELEGRAM_BOT_TOKEN']; chat=os.environ['TELEGRAM_CHAT_ID']
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              for start in range(0,len(message),1700):
+                  r=request('https://api.telegram.org/bot'+token+'/sendMessage',{'Content-Type':'application/json'},{'chat_id':chat,'text':message[start:start+1700],'link_preview_options':{'is_disabled':True}})
+                  if r.get('ok') is not True: raise ValueError('telegram rejected')
+
+          def selftest():
+              now=dt.datetime(2026,12,7,5,tzinfo=UTC); f='controller.yml'; t=now-dt.timedelta(hours=4)
+              old={f:(t,1,1)}; recent=(now-dt.timedelta(minutes=10),2,1,'completed','success')
+              line,issues=diagnose(f,'active',[recent],old,now)
+              assert '기억 미동기화' in line and not any('실제 최신 실행 기록 지연' in s for _,s in issues)
+              line,issues=diagnose(f,'active',[(t,1,1,'completed','success')],old,now)
+              assert '기억 최신' in line and any('실제 최신 실행 기록 지연' in s for _,s in issues)
+              assert any(p==0 for p,s in diagnose(f,'active',[(now,3,1,'completed','failure')],old,now)[1])
+              assert any(p==0 for p,s in diagnose(f,'disabled_manually',[],old,now)[1])
+              assert '조회 실패' in analyse(now,None,{})
+              r={'workflow':f,'id':1,'attempt':1,'conclusion':'success','updated_at':'2026-12-07T01:00:00Z'}
+              assert validate_memory({'schema':1,'runs':[r]},now)==old
+              for bad in ([r,r],[{**r,'secret':'not allowed'}],[{**r,'updated_at':'2027-01-01T00:00:00Z'}]):
+                  try: validate_memory({'schema':1,'runs':bad},now)
+                  except ValueError: continue
+                  raise AssertionError('bad memory accepted')
+              global gh
+              original=gh
+              try:
+                  gh=lambda *a: {'full_name':DEST,'private':False,'visibility':'public','default_branch':'main'}
+                  try: read_memory('test',now)
+                  except ValueError: pass
+                  else: raise AssertionError('public repo accepted')
+              finally: gh=original
+              print('Offline selftest passed: actual delay vs stale memory, failures, disabled state, missing data, duplicate/schema and privacy guards')
+
+          def main():
+              selftest()
+              import sys
+              if '--offline-test' in sys.argv: return
+              mode=os.getenv('MODE','demo')
+              if mode=='demo': notify(VERSION+' | 모의 검사 통과\n실제 실행 지연과 기억 지연 구분, 실패·비활성·조회 실패·공개 저장소 차단 검사 성공. 실제 GitHub 조회·AI 호출 없음.'); return
+              if mode!='live': raise ValueError('mode')
+              now=dt.datetime.now(UTC); states={}; mem=None
+              try: mem=read_memory(os.getenv('MEMORY_TOKEN',''),now)
+              except Exception as e: print('Memory read unavailable:',type(e).__name__)
+              for f in FILES:
+                  try: states[f]=live_state(f,os.environ['GH_TOKEN'],now)
+                  except Exception as e: print('Workflow read unavailable:',f,type(e).__name__); states[f]=None
+              notify(analyse(now,mem,states))
+              if mem is None or any(v is None for v in states.values()): raise SystemExit('Partial diagnostics: see report')
+
+          if __name__=='__main__': main()
+          PYCODE
