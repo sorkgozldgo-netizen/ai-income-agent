@@ -35,7 +35,7 @@ jobs:
           V='We Strategy v0.1'
           REPO='sorkgozldgo-netizen/ai-income-agent'
           DEST='sorkgozldgo-netizen/we-memory'
-          CORE='7f935e097846377451c8855752072e5f7146cbab'
+          CORE='6ccc49acf8d4ae0863d5184253c0e967c6e5f7a0'
           PATH='/contents/strategy.json'
           KST=dt.timezone(dt.timedelta(hours=9))
           # Only predetermined internal drafting tasks; no task content from external sources.
