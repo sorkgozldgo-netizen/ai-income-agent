@@ -1,0 +1,155 @@
+name: We Product Lab v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [demo, live]
+        default: demo
+  schedule:
+    - cron: '41 3 * * *'
+permissions: {}
+concurrency:
+  group: we-product-lab
+  cancel-in-progress: false
+jobs:
+  lab:
+    if: ${{ github.event_name != 'schedule' || vars.WE_LAB_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Research and build offline-tested product candidate
+        run: |
+          cat > /tmp/we-lab.mjs <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const own='ai-income-seller.slrkgozldgo.workers.dev';
+          const products=[
+            {id:'json-shape',query:'JSON schema inference',label:'JSON 구조 검사',match:/\bjson\b/i,extra:/schema|structure|shape/i,price:'0.01'},
+            {id:'json-flatten',query:'JSON flatten',label:'JSON 평탄화',match:/\bjson\b/i,extra:/flatten|flat json/i,price:'0.01'},
+            {id:'text-stats',query:'text word count character count',label:'텍스트 통계',match:/text|word/i,extra:/count|statistics|stats/i,price:'0.01'}
+          ];
+          // Only reviewed local templates. No remote code, eval or dependencies.
+          function transform(id,input){
+            if(typeof input!=='object'||input===null||Array.isArray(input))throw Error('object required');
+            if(new TextEncoder().encode(JSON.stringify(input)).length>8192)throw Error('input too large');
+            if(id==='text-stats'){
+              if(Object.keys(input).length!==1||typeof input.text!=='string')throw Error('text required');
+              const t=input.text;
+              return {codePoints:[...t].length,whitespaceTokens:t.trim()?t.trim().split(/\s+/u).length:0,lines:t===''?0:t.split(/\r\n|\r|\n/).length,method:'Unicode code points; whitespace-delimited tokens, not linguistic words'};
+            }
+            if(!['json-shape','json-flatten'].includes(id)||Object.keys(input).length!==1||!Object.hasOwn(input,'data'))throw Error('data required');
+            let count=0;
+            const typ=v=>v===null?'null':Array.isArray(v)?'array':typeof v;
+            const entries=[];
+            function walk(v,p,d){
+              if(++count>500||d>12)throw Error('structure limit');
+              const t=typ(v),keys=(t==='object'||t==='array')?Object.keys(v):[];
+              if(id==='json-shape')entries.push({pointer:p,type:t});
+              else if(!keys.length)entries.push({pointer:p,value:v});
+              for(const k of keys)walk(v[k],p+'/'+k.replace(/~/g,'~0').replace(/\//g,'~1'),d+1);
+            }
+            walk(input.data,'',0);
+            const result={entries,format:'RFC 6901 JSON Pointer'};
+            if(new TextEncoder().encode(JSON.stringify(result)).length>65536)throw Error('output limit');
+            return result;
+          }
+          function checks(fn){
+            assert.deepEqual(fn('json-flatten',{data:{'a/b':[1,null], '~':{}}}).entries,[{pointer:'/a~1b/0',value:1},{pointer:'/a~1b/1',value:null},{pointer:'/~0',value:{}}]);
+            assert.deepEqual(fn('json-shape',{data:{x:[true]}}).entries,[{pointer:'',type:'object'},{pointer:'/x',type:'array'},{pointer:'/x/0',type:'boolean'}]);
+            assert.equal(fn('text-stats',{text:'가 😀\nhi'}).codePoints,6);
+            assert.equal(fn('text-stats',{text:'가 😀\nhi'}).whitespaceTokens,3);
+            assert.equal(fn('text-stats',{text:''}).lines,0);
+            assert.equal(fn('json-flatten',{data:JSON.parse('{"__proto__":1}')} ).entries[0].pointer,'/__proto__');
+            assert.throws(()=>fn('json-shape',{data:Array(501).fill(0)}));
+            assert.throws(()=>fn('text-stats',{text:'x'.repeat(8193)}));
+            assert.throws(()=>fn('json-shape',{data:1,extra:true}));
+            assert.throws(()=>fn('json-flatten',{data:Array.from({length:1},()=>{let o=0;for(let i=0;i<14;i++)o={a:o};return o;})}));
+          }
+          function summarize(p,rows){
+            if(!Array.isArray(rows)||rows.length>30)throw Error('schema');
+            const seen=new Set(),prices=[];
+            for(const r of rows){
+              if(!r||typeof r.url!=='string'||typeof r.name!=='string'||r.protocol!=='x402'||r.health_status!=='healthy'||r.x402_payment_valid!==1||r.payment_asset!=='USDC'||r.payment_network!=='Base')continue;
+              let u;try{u=new URL(r.url)}catch{continue}
+              if(u.protocol!=='https:'||u.hostname===own||u.username||u.password||seen.has(u.href))continue;
+              const s=r.name+' '+(typeof r.description==='string'?r.description:'');
+              if(!p.match.test(s)||!p.extra.test(s))continue;
+              if(typeof r.price_usd!=='number'&&typeof r.price_usd!=='string')continue;
+              if(!/^\d+(\.\d+)?$/.test(String(r.price_usd)))continue;
+              const n=Number(r.price_usd);if(!Number.isFinite(n)||n<=0||n>1000)continue;
+              seen.add(u.href);prices.push(n);
+            }
+            prices.sort((a,b)=>a-b);const n=prices.length;
+            return {id:p.id,sample:n,median:n?(prices[Math.floor((n-1)/2)]+prices[Math.floor(n/2)])/2:null};
+          }
+          async function request(url,body){
+            const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000),...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{headers:{Accept:'application/json'}})});
+            if(!r.ok)throw Error('HTTP '+r.status);
+            const reader=r.body.getReader();let size=0,chunks=[];while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>2000000){await reader.cancel();throw Error('size');}chunks.push(value);}
+            return {data:JSON.parse(Buffer.concat(chunks).toString('utf8')),degraded:r.headers.has('X-402index-Search-Degraded')};
+          }
+          async function market(p){
+            try{const {data,degraded}=await request('https://402index.io/api/v1/services?'+new URLSearchParams({q:p.query,protocol:'x402',limit:'30'}));return {...summarize(p,data.services),degraded};}catch(e){return {id:p.id,error:/^HTTP \d{3}$/.test(e.message)?e.message:'조회 실패'};}
+          }
+          function choose(rows){
+            // Positive matched supply is evidence of existing offerings, NOT demand.
+            // Prefer >=1 observed comparable and a median closest to trial price.
+            return rows.filter(r=>!r.error&&!r.degraded&&r.sample>0).sort((a,b)=>Math.abs(a.median-.01)-Math.abs(b.median-.01)||b.sample-a.sample||a.id.localeCompare(b.id))[0]||null;
+          }
+          async function notify(msg){
+            const t=process.env.TG_TOKEN||'',c=process.env.TG_CHAT||'';
+            if(!/^\d+:[\w-]+$/.test(t)||!/^\d+$/.test(c))throw Error('Telegram config');
+            const base='https://api.telegram.org/bot'+t;
+            const r=(await request(base+'/getChat',{chat_id:c})).data;
+            if(r.ok!==true||r.result?.type!=='private'||String(r.result.id)!==c)throw Error('private chat required');
+            if((await request(base+'/sendMessage',{chat_id:c,text:msg,link_preview_options:{is_disabled:true}})).data.ok!==true)throw Error('Telegram rejected');
+          }
+          function selftest(){
+            checks(transform);
+            const p=products[0], row={url:'https://example.com/a',name:'JSON Schema inference',protocol:'x402',health_status:'healthy',x402_payment_valid:1,payment_asset:'USDC',payment_network:'Base',price_usd:.02};
+            assert.equal(summarize(p,[row,row,{...row,url:'https://'+own+'/v1/rsi'},{...row,url:'https://example.com/b',price_usd:'NaN'}]).sample,1);
+            assert.equal(choose([{id:p.id,sample:1,median:.02,degraded:true}]),null);
+            assert.equal(choose([{id:p.id,sample:0,median:null}]),null);
+            assert.equal(choose([{id:p.id,sample:1,median:.02}]).id,p.id);
+          }
+          async function build(p,rows,out){
+            fs.mkdirSync(out,{recursive:true});
+            const code='// Offline candidate only; no payment or HTTP integration.\n'+transform.toString()+'\nexport const productId='+JSON.stringify(p.id)+';\nexport const run = input => transform(productId,input);\nexport {transform};\n';
+            fs.writeFileSync(path.join(out,'product.mjs'),code);
+            const mod=await import('file://'+path.resolve(out,'product.mjs'));checks(mod.transform);
+            const sample=p.id==='text-stats'?{text:'Hello We\n안녕하세요'}:{data:{name:'We',items:[1,true]}};
+            fs.writeFileSync(path.join(out,'sample.json'),JSON.stringify({input:sample,output:mod.run(sample)},null,2));
+            fs.writeFileSync(path.join(out,'market.json'),JSON.stringify(rows,null,2));
+            fs.writeFileSync(path.join(out,'README.md'),`# ${p.label}\n\nProduct ID: ${p.id}\nTrial price proposal: ${p.price} USDC\n\nLocal function only; import run from product.mjs. Maximum input 8192 UTF-8 bytes. No HTTP route, payment integration or deployment. Search samples are supply indicators, not actual demand. Review payment, limits and integration before release.\n`);
+          }
+          async function main(){
+            selftest();
+            if(process.argv.includes('--offline-test')){await build(products[0],[], '/tmp/we-lab-offline');console.log('Offline checks and candidate import passed');return;}
+            const mode=process.env.MODE||'demo';if(!['demo','live'].includes(mode))throw Error('mode');
+            const rows=mode==='live'?await Promise.all(products.map(market)):[];
+            const selected=mode==='demo'?products[0]:products.find(p=>p.id===choose(rows)?.id);
+            const out=path.resolve('we-lab-output');fs.mkdirSync(out,{recursive:true});
+            if(selected)await build(selected,rows,out);else fs.writeFileSync(path.join(out,'market.json'),JSON.stringify(rows,null,2));
+            const lines=['We Product Lab v0.1 | 신규 상품 후보',new Date().toLocaleString('sv-SE',{timeZone:'Asia/Seoul'})+' KST','모드: '+mode];
+            for(const r of rows)lines.push(r.id+': '+(r.error||('일치 검색 표본 '+r.sample+' / USD 중앙값 '+(r.median??'없음')+(r.degraded?' / 검색 제한':'') )));
+            lines.push(selected?'선정: '+selected.label+' / 함수 모의 검사 통과 / 가격 제안 '+selected.price+' USDC':'선정 보류: 비교 가능한 정상 검색 표본 없음','기존 검증 템플릿 기반 자동 조립, 생성 AI 호출 없음. 검색 표본은 구매 수요가 아님.','배포·상품 등록·결제·송금 없음. 결과물은 GitHub 실행 Artifacts에 저장 예정.');
+            await notify(lines.join('\n'));
+            if(mode==='live'&&rows.every(r=>r.error))throw Error('all market requests failed');
+          }
+          main().catch(()=>{console.error('Lab stopped; see configuration and market report. No automatic retry.');process.exitCode=1;});
+          JS
+          node /tmp/we-lab.mjs
+      - name: Store candidate for review
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: we-product-lab-${{ github.run_id }}-${{ github.run_attempt }}
+          path: we-lab-output/
+          if-no-files-found: ignore
+          retention-days: 3
