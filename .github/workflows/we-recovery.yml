@@ -1,0 +1,204 @@
+name: We Recovery v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline test / inspect: read only / recover: limited dispatch'
+        type: choice
+        options: [demo, inspect, recover]
+        default: demo
+  schedule:
+    - cron: '51 */2 * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: we-recovery
+  cancel-in-progress: false
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODE: ${{ github.event_name == 'schedule' && (vars.WE_RECOVERY_ENABLED == 'true' && 'recover' || 'inspect') || inputs.mode || 'demo' }}
+      ENABLED: ${{ vars.WE_RECOVERY_ENABLED }}
+      GH_TOKEN: ${{ github.token }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Inspect and optionally dispatch an allowlisted read-only workflow
+        run: |
+          python3 - <<'PY'
+          import os, json, re, datetime as dt, urllib.request, urllib.error
+          from concurrent.futures import ThreadPoolExecutor
+          UTC=dt.timezone.utc
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          BASE='https://api.github.com/repos/'+REPO
+          VERSION='We Recovery v0.1'
+          # Thresholds include generous scheduling grace; they are not SLA guarantees.
+          WATCH={
+              'controller.yml':('지휘센터',90),
+              'scout.yml':('일감 탐색',840),
+              'markets.yml':('다른 시장 탐색',840),
+              'we-auto-submit.yml':('자동 제출',840),
+              'we-revenue-dashboard.yml':('수익 관제',960),
+              'we-core.yml':('We Core',None),
+              'we-memory.yml':('Memory',960),
+              'we-intelligence.yml':('Intelligence',1800),
+              'we-improvement.yml':('Improvement',1800),
+          }
+          # Exact Git blob identities of the inspected workflows. A change requires review.
+          ALLOW={
+              'we-revenue-dashboard.yml':('a983beeaa1d8e836ad84e57ccfaf9f37d8942435',{}),
+              'we-intelligence.yml':('23d95820e0201946a3a182f34152b5f897ac928e',{'mode':'live'}),
+          }
+          FAIL={'failure','timed_out','startup_failure','action_required'}
+          OTHER={'success','cancelled','skipped','neutral','stale'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,headers,body=None,method='GET'):
+              req=urllib.request.Request(url,headers=headers,method=method,data=None if body is None else json.dumps(body).encode())
+              with opener.open(req,timeout=15) as r:
+                  raw=r.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response too large')
+                  return r.status,json.loads(raw) if raw else None
+          def github(path,body=None):
+              if os.getenv('GITHUB_REPOSITORY')!=REPO: raise ValueError('wrong repository')
+              return request(BASE+path,{'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'We-Recovery','Content-Type':'application/json'},body,'POST' if body is not None else 'GET')
+          def get(path):
+              status,data=github(path)
+              if status!=200 or not isinstance(data,dict): raise ValueError('response schema')
+              return data
+          def stamp(x):
+              if not isinstance(x,str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',x): raise ValueError('timestamp')
+              return dt.datetime.strptime(x,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=UTC)
+          def snapshot(f):
+              if f not in WATCH: raise ValueError('workflow not allowed')
+              root='/actions/workflows/'+f
+              meta=get(root)
+              if meta.get('path')!='.github/workflows/'+f: raise ValueError('workflow identity')
+              rows=get(root+'/runs?per_page=20').get('workflow_runs')
+              if not isinstance(rows,list) or len(rows)>20: raise ValueError('runs schema')
+              for r in rows:
+                  if not isinstance(r,dict) or type(r.get('id')) is not int or not isinstance(r.get('status'),str): raise ValueError('run schema')
+                  stamp(r.get('created_at'))
+                  stamp(r.get('updated_at'))
+                  if r['status']=='completed' and r.get('conclusion') not in FAIL|OTHER: raise ValueError('conclusion schema')
+              return meta.get('state'), sorted(rows,key=lambda r:(stamp(r['created_at']),r['id']),reverse=True)
+          def classify(f,state,rows,now):
+              label,limit=WATCH[f]
+              if state!='active': return '비활성 또는 상태 미확인',False,0
+              if not rows: return '실행 기록 없음 (수동 확인)',False,0
+              if any(r['status']!='completed' for r in rows): return '실행 중 또는 대기 중: 중복 실행 차단',False,0
+              r=rows[0]; age=int((now-stamp(r['updated_at'])).total_seconds()/60)
+              if age< -5: return '시각 불일치',False,0
+              age=max(0,age)
+              c=r['conclusion']; detail=f'{c} / {age//60}시간 {age%60}분 전'
+              if c in FAIL:
+                  # Only a scheduled failure can trigger a recovery. A failed manual/recovery run
+                  # is not retried automatically, avoiding repeated recovery loops.
+                  eligible=f in ALLOW and r.get('event')=='schedule' and age>=120
+                  return detail+' / 실패 확인',eligible,age
+              if c!='success': return detail+' / 수동 확인',False,age
+              if limit is not None and age>limit:
+                  return detail+' / 지연 경보',f in ALLOW,age
+              return detail,False,age
+          def safe_snapshot(f,now):
+              try:
+                  state,rows=snapshot(f)
+                  info,eligible,age=classify(f,state,rows,now)
+                  return f,info,eligible,age
+              except urllib.error.HTTPError as e: return f,'조회 실패 HTTP '+str(e.code),False,0
+              except Exception as e: return f,'조회 실패 '+type(e).__name__,False,0
+          def recover(f,now):
+              if f not in ALLOW: return '차단: 허용 목록 외'
+              # Recheck state and running jobs immediately before the single POST.
+              state,rows=snapshot(f)
+              info,eligible,_=classify(f,state,rows,now)
+              if not eligible: return '보류: '+info
+              sha,inputs=ALLOW[f]
+              meta=get('/contents/.github/workflows/'+f+'?ref=main')
+              if meta.get('type')!='file' or meta.get('sha')!=sha: return '차단: 프로그램 변경됨, 재검토 필요'
+              body={'ref':'main'}
+              if inputs: body['inputs']=inputs
+              try:
+                  status,_=github('/actions/workflows/'+f+'/dispatches',body)
+              except urllib.error.HTTPError as e: return '요청 거절 HTTP '+str(e.code)+' / 재시도 없음'
+              except Exception: return '요청 결과 불명확 / 실행 내역 확인 필요 / 재시도 없음'
+              if status in (200,201,204): return '재실행 요청 접수 (복구 성공 미확인)'
+              return '응답 미확인 / 재시도 없음'
+          def notify(s):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              status,r=request('https://api.telegram.org/bot'+token+'/sendMessage',{'Content-Type':'application/json'},{'chat_id':chat,'text':s[:3500],'link_preview_options':{'is_disabled':True}},'POST')
+              if status!=200 or not isinstance(r,dict) or r.get('ok') is not True: raise ValueError('telegram rejected')
+          def selftest():
+              now=dt.datetime(2026,12,7,4,tzinfo=UTC)
+              def row(event='schedule',c='success',status='completed',when='2026-12-05T00:00:00Z'):
+                  return {'id':1,'status':status,'conclusion':c,'event':event,'created_at':when,'updated_at':when}
+              f='we-revenue-dashboard.yml'; r=row()
+              assert classify(f,'active',[r],now)[1]
+              assert not classify('controller.yml','active',[r],now)[1]
+              assert not classify('we-auto-submit.yml','active',[r],now)[1]
+              assert not classify(f,'disabled_manually',[r],now)[1]
+              assert not classify(f,'active',[r,row(status='queued')],now)[1]
+              assert not classify(f,'active',[],now)[1]
+              assert not classify(f,'active',[row(event='workflow_dispatch',c='failure')],now)[1]
+              assert classify(f,'active',[row(c='failure')],now)[1]
+              assert not classify(f,'active',[row(c='failure',when='2026-12-07T03:59:00Z')],now)[1]
+              assert not classify(f,'active',[row(when='2026-12-07T03:59:00Z')],now)[1]
+              global snapshot,get,github
+              orig=(snapshot,get,github); posted=[]
+              try:
+                  snapshot=lambda f:('active',[r])
+                  get=lambda p:{'type':'file','sha':'changed'}
+                  github=lambda p,b=None:(posted.append((p,b)) or (204,None))
+                  assert '차단' in recover(f,now) and not posted
+                  get=lambda p:{'type':'file','sha':ALLOW[f][0]}
+                  assert '접수' in recover(f,now) and len(posted)==1 and posted[0][1]=={'ref':'main'}
+                  assert '차단' in recover('we-auto-submit.yml',now) and len(posted)==1
+                  snapshot=lambda f:('active',[row(status='in_progress')])
+                  assert '보류' in recover(f,now) and len(posted)==1
+                  snapshot=lambda f:('active',[r]); get=lambda p:{'type':'file','sha':ALLOW['we-intelligence.yml'][0]}
+                  assert '접수' in recover('we-intelligence.yml',now) and posted[-1][1]=={'ref':'main','inputs':{'mode':'live'}}
+                  def bad(p,b=None):
+                      posted.append((p,b)); raise TimeoutError()
+                  github=bad
+                  n=len(posted); assert '불명확' in recover('we-intelligence.yml',now) and len(posted)==n+1
+              finally: snapshot,get,github=orig
+              print('Offline tests passed: allowlist, stale, busy, cooldown, failure loop guard, changed workflow, dispatch schema, ambiguous response')
+          def main():
+              selftest()
+              import sys
+              if '--offline-test' in sys.argv: return
+              mode=os.getenv('MODE','demo')
+              if mode=='demo':
+                  notify(VERSION+' | 모의 검사 통과\n허용 목록·중복 실행·실패 반복·코드 변경·요청 오류 차단 검사 완료. 실제 재실행 요청 0건.'); return
+              if mode not in ('inspect','recover'): raise ValueError('unknown mode')
+              now=dt.datetime.now(UTC)
+              with ThreadPoolExecutor(max_workers=4) as pool:
+                  results=list(pool.map(lambda f:safe_snapshot(f,now),WATCH))
+              lines=[VERSION+' | '+('제한 복구' if mode=='recover' and os.getenv('ENABLED')=='true' else '조회 모드'),now.astimezone(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')]
+              lines.extend(WATCH[f][0]+': '+info for f,info,_,_ in results)
+              candidates=sorted((x for x in results if x[2]),key=lambda x:('실패' not in x[1],-x[3]))
+              lines.append('자동 복구 후보: '+str(len(candidates))+'건')
+              attempted=False
+              if candidates and mode=='recover' and os.getenv('ENABLED')=='true':
+                  f=candidates[0][0]
+                  try: result=recover(f,dt.datetime.now(UTC))
+                  except Exception as e: result='사전 확인 실패 '+type(e).__name__+' / 중단'
+                  attempted=True; lines.append(WATCH[f][0]+': '+result)
+              else: lines.append('재실행 요청 0건')
+              lines.append('코드 수정·AI 호출·주문·제출·결제·송금 없음. 요청 접수는 복구 성공이 아님. 실행 결과는 이후 상태 조회에서 확인.')
+              msg='\n'.join(lines); print(msg)
+              # Regular healthy polls do not spam Telegram; anomalous states are reported.
+              if os.getenv('GITHUB_EVENT_NAME')!='schedule' or attempted or any(any(k in info for k in ('지연 경보','실패','비활성','기록 없음','수동 확인','시각 불일치')) for _,info,_,_ in results): notify(msg)
+          if __name__=='__main__':
+              try: main()
+              except Exception as e:
+                  why='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                  try: notify(VERSION+' | 중단: '+why+' / 자동 재시도 없음')
+                  except Exception: pass
+                  raise SystemExit('Recovery stopped: '+why)
+          PY
