@@ -1,4 +1,4 @@
-name: We Revenue - Free Auto Submission v0.1
+name: We Revenue - Free Auto Submission v0.2
 "on":
   workflow_dispatch:
   schedule:
@@ -14,6 +14,7 @@ jobs:
     env:
       ENABLED: ${{ vars.WE_AUTO_SUBMIT }}
       FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
+      REVIEWED_DIGEST: ${{ vars.WE_TASKMARKET_REVIEWED_DIGEST }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -54,6 +55,22 @@ jobs:
                   return json.loads(raw)
           def market(path, params=None, headers=None):
               return call(API+path+('?' + urllib.parse.urlencode(params) if params else ''),headers=headers)
+          def legal_state():
+              # Public read only. Never perform legal acceptance on behalf of the operator.
+              raw=market('/api/legal/current',{'chainId':8453}, {'Cache-Control':'no-cache'})
+              if not isinstance(raw,dict): raise ValueError('legal response format')
+              # The REST response is unwrapped; some versions nest bundle metadata.
+              bundle=raw.get('bundle') if isinstance(raw.get('bundle'),dict) else raw
+              gate=raw.get('enforcementEnabled')
+              digest=raw.get('bundleDigest',bundle.get('bundleDigest',bundle.get('digest')))
+              version=raw.get('bundleVersion',bundle.get('version'))
+              if type(gate) is not bool or not isinstance(digest,str) or not re.fullmatch(r'(?:sha256:|0x)[0-9a-fA-F]{64}',digest) or not isinstance(version,str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,80}',version):
+                  raise ValueError('legal fields missing')
+              return gate,digest.lower(),version
+          def legal_allowed(state,reviewed,receipt):
+              gate,digest,_=state
+              if not reviewed or reviewed.lower()!=digest: return False
+              return gate is False or (gate is True and bool(receipt))
           def notify(text):
               r=call('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/sendMessage',{'chat_id':os.environ['TELEGRAM_CHAT_ID'],'text':text[:1800]})
               if r.get('ok') is not True: raise ValueError('notification failed')
@@ -128,7 +145,16 @@ jobs:
                       if not funded(x): counts['deposit evidence missing']+=1; continue
                       ready.append(x)
                   except Exception: counts['detail/RPC failure']+=1
-              report=f'We 자동 제출 v0.1 | 조회 {len(rows)} / 사전 검증 {len(ready)}\n'+', '.join(f'{k}: {v}' for k,v in counts.items())
+              report=f'We 자동 제출 v0.2 | 조회 {len(rows)} / 사전 검증 {len(ready)}\n'+', '.join(f'{k}: {v}' for k,v in counts.items())
+              try:
+                  legal=legal_state()
+                  gate,digest,version=legal
+                  report+=f'\n약관 강제 적용: {"ON" if gate else "OFF"} / 버전: {version}\n정책 digest: {digest}'
+              except Exception:
+                  notify(report+'\n약관 상태 또는 응답 형식 미확인. 실제 제출 없음.'); return
+              if os.getenv('REVIEWED_DIGEST','').strip().lower()!=digest:
+                  notify(report+'\n운영자 정책 검토 기록 미확인. 실제 제출 없음.'); return
+
               if os.getenv('ENABLED')!='true' or os.getenv('FREE_AI')!='true' or not os.getenv('GEMINI_API_KEY') or not ready:
                   notify(report+'\n실제 제출 없음. 자동 제출 설정·무료 AI·후보 조건 필요.'); return
               x=ready[0]; d=brief(x)
@@ -143,7 +169,7 @@ jobs:
               from eth_account import Account
               from eth_account.messages import encode_defunct
               pk=os.getenv('WE_SUBMIT_PRIVATE_KEY',''); receipt=os.getenv('WE_TASKMARKET_LEGAL_RECEIPT','')
-              if not HASH.fullmatch(pk) or not receipt: notify('We 제출 보류: 전용 지갑 또는 약관 수락 영수증 없음.'); return
+              if not HASH.fullmatch(pk): notify('We 제출 보류: 전용 지갑 미연결.'); return
               a=Account.from_key(pk); addr=a.address.lower()
               def sign(s): return '0x'+bytes(a.sign_message(encode_defunct(text=s)).signature).hex()
               auth={'X-Taskmarket-Caller-Address':addr,'X-Taskmarket-Caller-Signature':sign('taskmarket:read:'+addr)}
@@ -157,7 +183,14 @@ jobs:
               msg,key,body=submission_material(ident,addr,out)
               body['signature']=sign(msg)
               # No x402 library, payment header, EIP-712 transfer, gas transaction, or automatic paid retry.
-              headers={**auth,'X-Taskmarket-Idempotency-Key':key,'X-Taskmarket-Legal-Receipt':receipt}
+              try: legal=legal_state()
+              except Exception: notify('We 제출 보류: 약관 상태 조회 실패.'); return
+              if not legal_allowed(legal,os.getenv('REVIEWED_DIGEST','').strip(),receipt):
+                  notify('We 제출 보류: 정책 변경 또는 필수 수락 증명 없음.'); return
+              headers={**auth,'X-Taskmarket-Idempotency-Key':key}
+              if legal[0] is True:
+                  headers['X-Taskmarket-Legal-Receipt']=receipt
+
               try:
                   r=call(API+'/api/tasks/'+ident+'/submissions',body,headers)
               except urllib.error.HTTPError as e:
@@ -174,6 +207,12 @@ jobs:
               msg,k,b=submission_material(ident,addr,'hello')
               assert msg.endswith(hashlib.sha256(b'hello').hexdigest()) and base64.b64decode(b['artifacts'][0]['file'])==b'hello'
               assert k==submission_material(ident,addr,'different')[1]
+              digest='sha256:'+'a'*64
+              assert legal_allowed((False,digest,'draft'),digest,'')
+              assert not legal_allowed((True,digest,'current'),digest,'')
+              assert legal_allowed((True,digest,'current'),digest,'receipt')
+              assert not legal_allowed((False,digest,'draft'),'','')
+              assert not legal_allowed((True,digest,'current'),'sha256:'+'b'*64,'receipt')
               print('Offline selftest passed')
           if __name__=='__main__':
               import sys
