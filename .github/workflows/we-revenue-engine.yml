@@ -33,7 +33,7 @@ jobs:
           DOMAIN='ai-income-seller.slrkgozldgo.workers.dev'
           ORIGIN='https://'+DOMAIN
           API='https://402index.io/api/v1'
-          VERSION='We Revenue Engine v0.2'
+          VERSION='We Revenue Engine v0.3'
           SELLER='0xad808b1e544eed496294525ed86bb9d040025800'
           ASSET='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
           OLD={'/v1/json-format':'0.01','/v1/csv-to-json':'0.01','/v1/text-deduplicate':'0.01','/v1/rsi':'0.03','/v1/moving-average':'0.03','/v1/volatility':'0.03','/v1/technical-analysis':'0.05'}
@@ -63,6 +63,45 @@ jobs:
               rows=d.get('services') if isinstance(d,dict) else None
               if not isinstance(rows,list) or len(rows)>limit: raise ValueError('catalog schema')
               return rows, 'x-402index-search-degraded' in h
+
+          def catalog_pages(q):
+              # Explicit sort avoids reliance on hybrid ranking. No paid export or auth.
+              limit=200; max_pages=3; rows=[]; ids=set(); total=None
+              for page in range(max_pages):
+                  offset=page*limit
+                  params={'q':q,'protocol':'x402','sort':'name','order':'asc','limit':limit,'offset':offset}
+                  _,h,d=request(API+'/services?'+urllib.parse.urlencode(params))
+                  if 'x-402index-search-degraded' in h: return rows,False,'검색 제한 헤더'
+                  if not isinstance(d,dict): return rows,False,'응답 형식 오류'
+                  batch=d.get('services'); n=d.get('total')
+                  if type(n) is not int or n<0 or d.get('offset')!=offset or d.get('limit')!=limit or not isinstance(batch,list):
+                      return rows,False,'페이지 정보 불일치'
+                  if total is None: total=n
+                  if n!=total: return rows,False,'검색 중 전체 개수 변경'
+                  if len(batch)!=min(limit,max(0,total-offset)): return rows,False,'페이지 개수 불일치'
+                  for x in batch:
+                      ident=x.get('id') if isinstance(x,dict) else None
+                      if type(ident) not in (int,str) or ident=='' or str(ident) in ids:
+                          return rows,False,'페이지 ID 누락 또는 중복'
+                      ids.add(str(ident)); rows.append(x)
+                  if len(rows)==total: return rows,True,f'{len(rows)}건 조회'
+              return rows,False,'무료 조회 범위 초과'
+
+          def registration_check(p,known):
+              # Multiple read-only queries; absence is not proof against hidden pending listings.
+              required=set(OLD)
+              expected={(own_path(x),str(x.get('id'))) for x in known if own_path(x)}
+              reports=[]
+              for label,q in [('판매자','ai-income-seller'),('상품명','AI Income Seller - '+LAB[p][0]),('URL',ORIGIN+p)]:
+                  rows,complete,reason=catalog_pages(q)
+                  reports.append(label+': '+reason)
+                  if any(own_path(x)==p for x in rows): return False,'기존 목록 발견 / 등록 보류 ('+'; '.join(reports)+')'
+                  if not complete: return False,'검색 불완전 / 등록 보류 ('+'; '.join(reports)+')'
+                  if label=='판매자':
+                      actual={(own_path(x),str(x.get('id'))) for x in rows if own_path(x)}
+                      if not required.issubset({a for a,b in actual}) or not expected.issubset(actual):
+                          return False,'기존 상품 대조 실패 / 등록 보류 ('+'; '.join(reports)+')'
+              return True,'검색 검증 통과 ('+'; '.join(reports)+')'
 
           def money(v):
               if isinstance(v,bool): raise ValueError('price')
@@ -165,17 +204,14 @@ jobs:
                       elif len(items)>1: result='중복 목록 / 변경 금지'
                       elif not items:
                           if p in OLD: result='목록 누락 / 기존 상품 자동 재등록 금지'
-                          elif mode!='repair' or stopped or not auth or registered: result='신규 등록 보류'
+                          elif stopped or (mode=='repair' and (not auth or registered)): result='신규 등록 보류'
                           else:
-                              # Re-registering same URL+protocol is an update per directory docs, not a second listing.
-                              # A separate exact-name search reduces mistaken absence; never register on degraded search.
-                              extra,lim=list_services('AI Income Seller - '+LAB[p][0],50)
-                              matches=[x for x in extra if own_path(x)==p]
-                              if matches: result='별도 검색에서 기존 목록 발견 / 다음 조회에서 관리'
-                              elif degraded or lim or len(rows)>=50 or len(extra)>=50: result='검색 불완전 / 등록 보류'
+                              allowed,detail=registration_check(p,rows)
+                              if not allowed: result=detail
+                              elif mode!='repair': result=detail+' / inspect 등록 안 함'
                               else:
                                   registered=True
-                                  result=register(p)
+                                  result=register(p)+' / '+detail
                       else:
                           x=items[0]
                           if not safe(x,p,False): result='상품 정보/상태 불일치 / 변경 금지'
@@ -201,22 +237,50 @@ jobs:
                   assert not valid_terms({**terms,'accepts':[{**terms['accepts'][0],k:v}]},p)
               x={'url':ORIGIN+p,'protocol':'x402','id':'12345678-1234-1234-1234-123456789abc','name':'AI Income Seller - JSON Shape','price_usd':.01,'payment_asset':'USDC','payment_network':'Base','domain_verified':0,'health_status':'healthy','x402_payment_valid':1,'status':'active'}
               assert safe(x,p) and not safe({**x,'url':ORIGIN+'.evil'+p},p) and not safe({**x,'price_usd':.02},p)
-              global request,enabled_lab,list_services,verify_challenge,repair,register,compare
-              originals=(request,enabled_lab,list_services,verify_challenge,repair,register,compare); calls=[]
+              global request,enabled_lab,list_services,verify_challenge,repair,register,compare,catalog_pages,registration_check
+              originals=(request,enabled_lab,list_services,verify_challenge,repair,register,compare,catalog_pages,registration_check); calls=[]
               try:
                   request=lambda *a,**kw:(402,{'payment-required':base64.b64encode(json.dumps(terms).encode()).decode()},terms)
                   assert verify_challenge(p)
                   request=lambda *a,**kw:(402,{'payment-required':'invalid'},terms)
                   assert not verify_challenge(p)
+                  # Offline catalog pagination and conservative registration checks.
+                  fake=[{'id':str(i)} for i in range(201)]
+                  def page_response(url):
+                      q=urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+                      assert q['sort']==['name'] and q['order']==['asc']
+                      off=int(q['offset'][0]); lim=int(q['limit'][0])
+                      return 200,{}, {'services':fake[off:off+lim],'total':len(fake),'limit':lim,'offset':off}
+                  request=page_response
+                  assert catalog_pages('test')[:2]==(fake,True)
+                  fake=[{'id':str(i)} for i in range(601)]
+                  assert catalog_pages('test')[1] is False
+                  request=lambda *a:(200,{'x-402index-search-degraded':'embed-error'},{})
+                  assert catalog_pages('test')[1] is False
+                  request=lambda *a:(200,{}, {'services':[{'id':'1'},{'id':'1'}],'total':2,'limit':200,'offset':0})
+                  assert catalog_pages('test')[1] is False
+                  request=lambda *a:(200,{}, {'services':[],'total':1,'limit':200,'offset':0})
+                  assert catalog_pages('test')[1] is False
+                  old_rows=[{'id':str(i),'url':ORIGIN+oldp,'protocol':'x402'} for i,oldp in enumerate(OLD)]
+                  catalog_pages=lambda q:(old_rows if q=='ai-income-seller' else [],True,'test')
+                  assert registration_check(p,old_rows)[0] is True
+                  catalog_pages=lambda q:(old_rows+[x] if q=='ai-income-seller' else [],True,'test')
+                  assert registration_check(p,old_rows)[0] is False
+                  catalog_pages=lambda q:([],True,'test')
+                  assert registration_check(p,old_rows)[0] is False
+                  catalog_pages=lambda q:(old_rows if q=='ai-income-seller' else [],q=='ai-income-seller','test')
+                  assert registration_check(p,old_rows)[0] is False
+                  catalog_pages=originals[7]
+                  registration_check=lambda *a:(True,'test')
                   enabled_lab=lambda:{p}; list_services=lambda *a:([x],False); verify_challenge=lambda p:True; repair=lambda *a:(calls.append('patch') or '인증 갱신 확인'); register=lambda p:(calls.append(p) or '등록 응답 확인'); compare=lambda q:'test'
                   assert '인증 갱신 확인' in operate('repair','a'*64)[0] and calls==['patch']
                   calls.clear(); operate('inspect','a'*64); assert calls==[]
-                  list_services=lambda *a:([],False); operate('repair','a'*64); assert calls==[p]
-                  calls.clear(); list_services=lambda *a:([],True); operate('repair','a'*64); assert not calls
-                  list_services=lambda *a:([x,x],False); operate('repair','a'*64); assert not calls
+                  list_services=lambda *a:([],False); assert 'inspect 등록 안 함' in operate('inspect','a'*64)[0] and not calls; operate('repair','a'*64); assert calls==[p]
+                  calls.clear(); list_services=lambda *a:([],True); registration_check=lambda *a:(False,'검색 불완전'); operate('repair','a'*64); assert not calls
+                  registration_check=lambda *a:(True,'test'); list_services=lambda *a:([x,x],False); operate('repair','a'*64); assert not calls
                   enabled_lab=lambda:set(); list_services=lambda *a:([],False); operate('repair','a'*64); assert not calls
-              finally: request,enabled_lab,list_services,verify_challenge,repair,register,compare=originals
-              print('Offline checks passed: exact URL, amount, asset, recipient, challenge header, inspection, duplicate, active only, degraded search')
+              finally: request,enabled_lab,list_services,verify_challenge,repair,register,compare,catalog_pages,registration_check=originals
+              print('Offline checks passed: exact URL, amount, asset, recipient, challenge header, inspection, duplicate, active only, degraded search, catalog pagination and coverage')
 
           def main():
               selftest()
