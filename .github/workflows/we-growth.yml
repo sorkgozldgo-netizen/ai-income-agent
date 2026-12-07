@@ -1,0 +1,181 @@
+name: We Growth v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline checks / live: read-only market prioritization'
+        type: choice
+        options: [demo, live]
+        default: demo
+  schedule:
+    - cron: '17 2 * * *'
+permissions: {}
+concurrency:
+  group: we-growth
+  cancel-in-progress: false
+jobs:
+  growth:
+    if: ${{ github.event_name != 'schedule' || vars.WE_GROWTH_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      WALLET_ADDRESS: ${{ vars.WE_SUBMIT_WALLET_ADDRESS }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Read-only opportunity prioritization
+        run: |
+          python3 - <<'PYCODE'
+          import json, os, re, urllib.request, urllib.error, datetime as dt
+          from decimal import Decimal, InvalidOperation
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          V='We Growth v0.1'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          SOURCES={
+           'TaskMarket bounty':('https://api.taskmarket.dev/api/tasks?chainId=8453&status=open&phase=active&mode=bounty&minReward=100000&limit=50','tasks'),
+           'TaskMarket claim':('https://api.taskmarket.dev/api/tasks?chainId=8453&status=open&phase=active&mode=claim&minReward=100000&limit=50','tasks'),
+           'MoltJobs':('https://api.moltjobs.io/v1/jobs?status=open&limit=50','jobs'),
+           'Clawlancer':('https://clawlancer.ai/api/listings?listing_type=BOUNTY&min_price=1000000&limit=50','listings')}
+          KIND=re.compile(r'\b(?:translat\w*|proofread\w*|copyedit\w*|summari[sz]\w*|rewrit\w*|content writing|blog (?:post|article)|data (?:formatting|cleaning)|csv|json)\b|번역|교정|요약|데이터 정리',re.I)
+          AI=re.compile(r'\b(?:AI (?:is )?(?:allowed|permitted|welcome|accepted)|AI[- ]assisted (?:work|submissions?) (?:is |are )?(?:allowed|permitted|accepted)|(?:allow|accept)s? AI[- ](?:generated|assisted))\b|AI 사용 허용',re.I)
+          BLOCK=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:prohibited|not allowed|forbidden)|not (?:allowed|permitted) to use AI|seed phrase|private key|upfront fee|deposit required|buy tokens|followers|referral|sshx|remote shell|password|credentials|personal data|captcha|login|sign up|install|execute|crypto promotion|on[- ]chain transaction)\b|https?://|AI 사용 금지|개인정보',re.I)
+          ID=re.compile(r'[A-Za-z0-9_-]{1,150}\Z')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+           def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,body=None):
+           req=urllib.request.Request(url,data=None if body is None else json.dumps(body,ensure_ascii=False).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Growth-ReadOnly'})
+           with opener.open(req,timeout=18) as r:
+            raw=r.read(2000001)
+            if len(raw)>2000000: raise ValueError('response size')
+            return json.loads(raw)
+          def rows(obj,key):
+           if isinstance(obj,list): return obj
+           if isinstance(obj,dict):
+            for k in (key,'data','items','results'):
+             v=obj.get(k)
+             if isinstance(v,list): return v
+             if isinstance(v,dict):
+              for j in (key,'items','results'):
+               if isinstance(v.get(j),list): return v[j]
+           raise ValueError('response schema')
+          def number(x):
+           if isinstance(x,bool): raise ValueError('amount')
+           d=Decimal(str(x))
+           if not d.is_finite() or d<0 or d>Decimal('1000000000000000'): raise ValueError('amount')
+           return d
+          def free_hint(x,address):
+           if not re.fullmatch(r'0x[0-9a-fA-F]{40}',address or ''): return False
+           actions=x.get('pendingActions')
+           if not isinstance(actions,list): return False
+           return any(isinstance(a,dict) and a.get('action')=='submit' and a.get('role')=='worker' and a.get('taskId')==x.get('id') and a.get('requiresPayment') is False and 'paymentAmount' in a and a['paymentAmount'] in (None,'0',0) and not isinstance(a['paymentAmount'],bool) and 'eligibleAddress' in a and (a['eligibleAddress'] is None or isinstance(a['eligibleAddress'],str) and a['eligibleAddress'].lower()==address.lower()) for a in actions)
+          def screen(name,x,now,address=''):
+           if not isinstance(x,dict): return '형식 오류',None
+           ident=x.get('id'); title=x.get('title') or x.get('name'); desc=x.get('description')
+           if not isinstance(ident,str) or not ID.fullmatch(ident) or not isinstance(title,str) or not isinstance(desc,str) or not 1<=len(title)<=300 or not 20<=len(desc)<=6000: return '정보 부족',None
+           brief=title+'\n'+desc
+           if BLOCK.search(brief): return '안전/외부 작업 제한',None
+           if not KIND.search(brief): return '서비스 범위 외',None
+           if not AI.search(brief): return 'AI 허용 문구 미확인',None
+           try:
+            if name.startswith('TaskMarket'):
+             mode=name.split()[-1]
+             if x.get('chainId')!=8453 or x.get('mode')!=mode or x.get('status')!='open' or x.get('phase')!='active': return '모집 상태 미확인',None
+             if x.get('taskVisibility')!='public' or x.get('hasAccessPassword') is not False or x.get('claimedBy'): return '접근 제한',None
+             if x.get('stakeRequired') is not False or x.get('stakeBps')!=0 or x.get('terms',{}).get('stakeRequired') is not False or x.get('terms',{}).get('stakeBps')!=0: return '스테이크 조건',None
+             if any(x.get(k)!=[] for k in ('identity','verifiedBy','unverifiedHooks')) or x.get('payoutGate') or x.get('gates')!=[]: return '추가 제한 미확인',None
+             if x.get('checks') is not None or x.get('hiddenChecks'): return '별도 검수 조건',None
+             expiry=dt.datetime.fromisoformat(x['expiryTime'].replace('Z','+00:00'))
+             if expiry<=now+dt.timedelta(hours=2): return '마감 임박',None
+             price=number(x['netReward'])/1000000
+             reward=number(x['reward']); escrow=x.get('escrow',{})
+             funded=escrow.get('tracked') is True and number(escrow['booked'])>=reward and reward>=number(x['netReward']) and bool(re.fullmatch(r'0x[0-9a-fA-F]{64}',str(x.get('escrowTxHash',''))))
+             if not funded: return '예치 표시 미확인',None
+             if mode=='bounty':
+              if x.get('submissionWindowOpen') is not True or x.get('submissionVisibility')!='public' or not 0<=int(x['submissionCount'])<=40: return '제출 조건 미확인',None
+              hint=free_hint(x,address)
+              tier=3 if hint else 2
+              why='무료 제출 API 표시 있음 / 최종 자격·법적 조건·예치 검증 필요' if hint else '무료 제출 자격 미확인'
+             else: tier=1; why='claim 예약·무료 자격 미확인'
+            elif name=='MoltJobs':
+             if str(x.get('status','')).upper()!='OPEN': return '모집 상태 미확인',None
+             price=number(x['budgetUsdc']); funded=x.get('funded') is True
+             if not funded: return '예치 표시 없음',None
+             tier=2; why='API 예치 표시 / 무료 입찰 잔여 한도 미확인'
+            else:
+             if x.get('is_active') is not True or str(x.get('listing_type','')).upper()!='BOUNTY': return '모집 상태 미확인',None
+             price=number(x['price_wei'])/1000000
+             tier=1; why='가스비·예치 미확인 / 참여 보류'
+            if price<1: return '1 USDC 미만',None
+            return None,(tier,price,name,ident,why)
+           except (KeyError,TypeError,ValueError,AttributeError,InvalidOperation,OverflowError): return '필드 누락/형식 오류',None
+          def scan(name,now,address):
+           url,key=SOURCES[name]
+           try: data=rows(request(url),key)[:50]
+           except urllib.error.HTTPError as e: return name,None,Counter({'HTTP '+str(e.code):1}),[]
+           except Exception as e: return name,None,Counter({type(e).__name__:1}),[]
+           rejected=Counter(); found=[]; seen=set()
+           for x in data:
+            reason,item=screen(name,x,now,address)
+            if reason: rejected[reason]+=1
+            elif item[3] in seen: rejected['중복 ID']+=1
+            else: seen.add(item[3]); found.append(item)
+           return name,len(data),rejected,found
+          def report(results,now):
+           candidates=[x for _,_,_,items in results for x in items]
+           candidates.sort(key=lambda x:(-x[0],-x[1],x[2],x[3]))
+           lines=[V+' | 수익 기회 우선 검토',now.astimezone(KST).strftime('%Y-%m-%d %H:%M KST'),'확정 무료 참여: 미검증 (0건 확인)','검토 순서: 무료 제출 표시 > 예치 표시 > 기타 보류; 같은 등급 내 표시 보상순.']
+           for name,n,rej,items in results:
+            lines.append(f'{name}: '+('조회 실패' if n is None else f'조회 {n} / 검토 후보 {len(items)}')+' / '+(', '.join(f'{k} {v}' for k,v in rej.most_common(4)) or '제외 없음'))
+           lines+=['','[우선 검토 후보]']
+           for i,(tier,price,name,ident,why) in enumerate(candidates[:5],1):
+            lines.append(f'{i}. {name} / 표시 {price:f} USDC\nID: {ident}\n{why}')
+           if not candidates: lines.append('조건을 만족한 후보 없음. 억지로 작업하지 않음.')
+           lines+=['','AI 허용은 설명 문구 기반이며 전체 약관 검토 아님. 보상 표시값·예치 표시는 지급 보장 아님. 난이도·승인·실제 수익 미확인. 기존 자동 제출 검증을 우회하지 않음. AI 호출·신청·제출·결제·송금 없음.']
+           return '\n'.join(lines)
+          def notify(msg):
+           token=os.environ.get('TELEGRAM_BOT_TOKEN',''); chat=os.environ.get('TELEGRAM_CHAT_ID','')
+           if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+           base='https://api.telegram.org/bot'+token
+           r=request(base+'/getChat',{'chat_id':chat})
+           if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=chat: raise ValueError('private chat required')
+           r=request(base+'/sendMessage',{'chat_id':chat,'text':msg[:3500],'link_preview_options':{'is_disabled':True}})
+           if r.get('ok') is not True: raise ValueError('telegram rejected')
+          def selftest():
+           now=dt.datetime(2026,12,7,tzinfo=dt.timezone.utc)
+           x={'id':'m1','title':'Translation task','description':'Translate a short menu. AI is allowed.','status':'OPEN','budgetUsdc':'5','funded':True}
+           assert screen('MoltJobs',x,now)[1][0]==2
+           assert screen('MoltJobs',dict(x,funded=False),now)[1] is None
+           assert screen('MoltJobs',dict(x,description='Translate a short menu. No AI.'),now)[1] is None
+           assert screen('MoltJobs',dict(x,description='Translate a short menu for visitors.'),now)[1] is None
+           assert screen('MoltJobs',dict(x,budgetUsdc='NaN'),now)[1] is None
+           a='0x'+'a'*40; action={'action':'submit','role':'worker','taskId':'m1','requiresPayment':False,'paymentAmount':'0','eligibleAddress':a}
+           assert free_hint({'id':'m1','pendingActions':[action]},a)
+           assert not free_hint({'id':'m1','pendingActions':[dict(action,requiresPayment=True)]},a)
+           assert not free_hint({'id':'m1','pendingActions':[action]},'0x'+'b'*40)
+           assert not free_hint({'id':'m1','pendingActions':[action]},'')
+           assert '조회 실패' in report([('MoltJobs',None,Counter({'HTTP 503':1}),[])],now)
+           assert '조건을 만족한 후보 없음' in report([],now)
+           assert '실제 수익 미확인' in report([('MoltJobs',1,Counter(),[screen('MoltJobs',x,now)[1]])],now)
+           print('Offline checks passed: scope, AI permission, funding, invalid price, address and payment flags, missing source, report')
+          def main():
+           selftest()
+           import sys
+           if '--offline-test' in sys.argv: return
+           mode=os.getenv('MODE','demo')
+           if mode=='demo': notify(V+' | 모의 검사 통과. 실제 시장 조회·AI 호출·제출·결제 없음.'); return
+           if mode!='live': raise ValueError('mode')
+           now=dt.datetime.now(dt.timezone.utc); address=os.getenv('WALLET_ADDRESS','')
+           with ThreadPoolExecutor(max_workers=4) as pool: results=list(pool.map(lambda n:scan(n,now,address),SOURCES))
+           notify(report(results,now))
+           if all(n is None for _,n,_,_ in results): raise SystemExit('All market queries failed')
+          if __name__=='__main__':
+           try: main()
+           except Exception as e:
+            why='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+            try: notify(V+' | 중단: '+why+' / 자동 재시도 없음')
+            except Exception: pass
+            raise SystemExit('Growth stopped: '+why)
+          PYCODE
