@@ -1,0 +1,207 @@
+name: We Auto Publisher v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      lab_run_id:
+        description: 'Optional Product Lab run ID; blank uses latest successful run'
+        type: string
+        required: false
+  workflow_run:
+    workflows: ['We Product Lab v0.1']
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: we-auto-publisher
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: ${{ github.event_name == 'workflow_dispatch' || (vars.WE_PUBLISHER_ENABLED == 'true' && github.event.workflow_run.conclusion == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify approved Lab artifact and build isolated preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAB_RUN_ID: ${{ inputs.lab_run_id }}
+        run: |
+          python3 - <<'PYCODE'
+          import base64, datetime as dt, hashlib, io, json, os, re, subprocess, sys, urllib.request, urllib.error, urllib.parse, zipfile
+          from pathlib import Path
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          LAB='.github/workflows/we-product-lab.yml'
+          SHA='cd5a479cb85d727410b0e6f376ae0bbd8bba42fb'
+          IDS=('json-shape','json-flatten','text-stats')
+          FILES={'product.mjs','sample.json','market.json','README.md'}
+          OUT=Path('we-publisher-output')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(url,token=None,limit=262144):
+              headers={'User-Agent':'We-Publisher','Accept':'application/vnd.github+json'}
+              if token: headers.update(Authorization='Bearer '+token,**{'X-GitHub-Api-Version':'2022-11-28'})
+              with opener.open(urllib.request.Request(url,headers=headers),timeout=20) as r:
+                  data=r.read(limit+1)
+              if len(data)>limit: raise ValueError('response size')
+              return data
+          def gh(path):
+              return json.loads(get('https://api.github.com/repos/'+REPO+path,os.environ['GH_TOKEN'],1048576))
+          def signed_zip(ident):
+              try: return get('https://api.github.com/repos/'+REPO+'/actions/artifacts/'+str(ident)+'/zip',os.environ['GH_TOKEN'])
+              except urllib.error.HTTPError as e:
+                  if e.code!=302: raise
+                  u=urllib.parse.urlsplit(e.headers.get('Location',''))
+                  host=u.hostname or ''
+                  if u.scheme!='https' or u.username or u.password or u.port not in (None,443) or not any(host.endswith(s) for s in ('.blob.core.windows.net','.actions.githubusercontent.com','.githubusercontent.com')): raise ValueError('download host')
+                  return get(u.geturl()) # no GitHub token forwarded
+
+          def transform_source(raw):
+              if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=SHA: raise ValueError('lab source changed')
+              return extract(raw.decode())
+          def extract(source):
+              m=re.search(r'^          function transform\(id,input\)\{\n.*?^          \}',source,re.M|re.S)
+              if not m: raise ValueError('template not found')
+              return '\n'.join(s[10:] for s in m.group().splitlines())
+          def expected(src,p):
+              return ('// Offline candidate only; no payment or HTTP integration.\n'+src+'\nexport const productId='+json.dumps(p)+';\nexport const run = input => transform(productId,input);\nexport {transform};\n').encode()
+          def verify_zip(raw,digest,src):
+              if digest!='sha256:'+hashlib.sha256(raw).hexdigest(): raise ValueError('artifact digest')
+              with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                  entries=z.infolist()
+                  if len(entries)!=4 or {x.filename for x in entries}!=FILES or any(x.file_size>65536 or x.flag_bits&1 or (x.external_attr>>16)&0o170000==0o120000 for x in entries): raise ValueError('artifact entries')
+                  files={x.filename:z.read(x) for x in entries}
+              market=json.loads(files['market.json'])
+              if not isinstance(market,list) or len(market)!=3 or any(not isinstance(r,dict) for r in market) or {r.get('id') for r in market}!=set(IDS): raise ValueError('live market evidence missing')
+              eligible=[]
+              for r in market:
+                  if 'error' in r: continue
+                  n=r.get('sample'); m=r.get('median')
+                  if type(n)!=int or not 0<=n<=30 or type(r.get('degraded'))!=bool: raise ValueError('market schema')
+                  if n==0:
+                      if m is not None: raise ValueError('market median')
+                      continue
+                  if type(m) not in (int,float) or not 0<m<=1000: raise ValueError('market median')
+                  if not r['degraded']: eligible.append(r)
+              if not eligible: raise ValueError('no selected product')
+              p=min(eligible,key=lambda r:(abs(r['median']-.01),-r['sample'],r['id']))['id']
+              if files['product.mjs']!=expected(src,p): raise ValueError('candidate code mismatch')
+              sample=json.loads(files['sample.json'])
+              if not isinstance(sample,dict) or set(sample)!={'input','output'}: raise ValueError('sample schema')
+              return p,sample
+
+          def test_and_package(src,p,sample):
+              OUT.mkdir(exist_ok=True)
+              # Rebuild from verified source, never execute archive-provided bytes.
+              (OUT/'product.mjs').write_bytes(expected(src,p))
+              (OUT/'sample.json').write_text(json.dumps(sample,ensure_ascii=False),encoding='utf8')
+              (OUT/'worker.mjs').write_text('''import { productId, run } from './product.mjs';
+          const sample=productId==='text-stats'?{text:'Hello We\\n안녕하세요'}:{data:{name:'We',items:[1,true]}};
+          export default {async fetch(request){
+           const path=new URL(request.url).pathname;
+           const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
+           if(request.method!=='GET')return reply({error:'method_not_allowed'},405);
+           if(path==='/health')return reply({ok:true,productId,previewOnly:true,paymentsEnabled:false});
+           if(path==='/preview')return reply({productId,input:sample,result:run(sample),previewOnly:true,paymentsEnabled:false});
+           return reply({error:'not_found'},404);
+          }};
+          ''',encoding='utf8')
+              test=OUT/'test.mjs'
+              test.write_text('''import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {run,transform} from './product.mjs';
+          import worker from './worker.mjs';
+          const s=JSON.parse(fs.readFileSync(new URL('./sample.json',import.meta.url),'utf8'));
+          assert.deepEqual(run(s.input),s.output);
+          assert.deepEqual(transform('json-shape',{data:{x:[true]}}).entries,[{pointer:'',type:'object'},{pointer:'/x',type:'array'},{pointer:'/x/0',type:'boolean'}]);
+          assert.deepEqual(transform('json-flatten',{data:{'a/b':[1,null],'~':{}}}).entries,[{pointer:'/a~1b/0',value:1},{pointer:'/a~1b/1',value:null},{pointer:'/~0',value:{}}]);
+          assert.equal(transform('text-stats',{text:'가 😀\\nhi'}).codePoints,6);
+          assert.throws(()=>transform('json-shape',{data:Array(501).fill(0)}));
+          assert.throws(()=>transform('text-stats',{text:'x'.repeat(8193)}));
+          assert.throws(()=>transform('json-shape',{data:1,extra:true}));
+          const call=(p,method='GET')=>worker.fetch(new Request('https://preview.invalid'+p,{method}));
+          assert.equal((await (await call('/health')).json()).paymentsEnabled,false);
+          assert.deepEqual((await (await call('/preview')).json()).result,s.output);
+          assert.equal((await call('/preview','POST')).status,405);
+          assert.equal((await call('/v1/json-shape')).status,404);
+          console.log('Independent product and HTTP preview checks passed');
+          ''',encoding='utf8')
+              subprocess.run(['node',str(test)],env={'PATH':os.environ['PATH']},check=True,timeout=20)
+              (OUT/'README.md').write_text('# Preview package\nFixed synthetic sample only. No public paid endpoint, payment processing, external requests or deployment. Worker entry: worker.mjs. Separate Worker only; never replace the production seller.\n',encoding='utf8')
+
+          def select_run():
+              event=os.getenv('GITHUB_EVENT_NAME')
+              if event=='workflow_run':
+                  e=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text()); rid=e['workflow_run']['id']
+              else:
+                  requested=os.getenv('LAB_RUN_ID','')
+                  if requested and not re.fullmatch(r'[1-9]\d{0,19}',requested): raise ValueError('run id')
+                  if requested: rid=int(requested)
+                  else:
+                      rs=gh('/actions/workflows/we-product-lab.yml/runs?branch=main&status=success&per_page=1')['workflow_runs']
+                      if not rs: raise ValueError('no lab run')
+                      rid=rs[0]['id']
+              if type(rid)!=int or rid<=0: raise ValueError('run id')
+              run=gh('/actions/runs/'+str(rid))
+              if run['id']!=rid or run['path']!=LAB or run['head_branch']!='main' or run['conclusion']!='success' or run['event'] not in ('workflow_dispatch','schedule') or run['repository']['full_name'].lower()!=REPO or run['head_repository']['full_name'].lower()!=REPO: raise ValueError('run provenance')
+              commit=run['head_sha']
+              if not re.fullmatch(r'[0-9a-f]{40}',commit): raise ValueError('commit')
+              source=gh('/contents/'+LAB+'?ref='+commit)
+              if source['sha']!=SHA or source['encoding']!='base64': raise ValueError('lab source not approved')
+              src=transform_source(base64.b64decode(source['content']))
+              arts=gh('/actions/runs/'+str(rid)+'/artifacts?per_page=100')['artifacts']
+              matches=[a for a in arts if a['name']==f'we-product-lab-{rid}-{run["run_attempt"]}' and a['expired'] is False]
+              if len(matches)!=1: raise ValueError('artifact missing or ambiguous')
+              a=matches[0]; wr=a['workflow_run']
+              if wr['id']!=rid or wr['head_sha']!=commit or wr['head_branch']!='main' or wr['repository_id']!=wr['head_repository_id'] or type(a['id'])!=int or not 0<a['size_in_bytes']<=262144: raise ValueError('artifact provenance')
+              return rid,a,src
+
+          def main():
+              rid,a,src=select_run()
+              p,sample=verify_zip(signed_zip(a['id']),a['digest'],src)
+              test_and_package(src,p,sample)
+              return f'Lab run: {rid}\n상품: {p}\n원본 코드·결과물 해시 일치 / 독립 기능·HTTP 검사 통과\n고정 샘플 미리보기 패키지 생성 완료\n실제 배포·판매 등록·결제 없음. Cloudflare 별도 Worker 배포 권한 미연결.'
+          if __name__=='__main__':
+              try:
+                  if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
+                  msg=main(); status=0
+              except Exception as e:
+                  msg='검증 보류: '+(str(e) if type(e) is ValueError and re.fullmatch(r'[a-zA-Z /_-]{1,80}',str(e)) else type(e).__name__)+'\n배포·판매 등록·결제 없음.';status=1
+              Path('publisher-report.txt').write_text('We Auto Publisher v0.1 | 배포 후보 검증\n'+dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')+'\n'+msg,encoding='utf8')
+              sys.exit(status)
+          PYCODE
+      - name: Store preview package
+        uses: actions/upload-artifact@v4
+        with:
+          name: we-publisher-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: we-publisher-output/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Report validation result
+        if: ${{ always() }}
+        env:
+          TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 - <<'PYCODE'
+          import json, os, re, urllib.request
+          from pathlib import Path
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          op=urllib.request.build_opener(NoRedirect())
+          t=os.environ['TG_TOKEN']; c=os.environ['TG_CHAT']
+          if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',t) or not c.isdigit(): raise SystemExit('Telegram configuration')
+          def call(method,body):
+              q=urllib.request.Request('https://api.telegram.org/bot'+t+'/'+method,data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+              with op.open(q,timeout=15) as r: return json.loads(r.read(65536))
+          try:
+              r=call('getChat',{'chat_id':c})
+              if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=c: raise ValueError('private chat')
+              f=Path('publisher-report.txt')
+              msg=f.read_text(encoding='utf8') if f.exists() else 'We Auto Publisher v0.1 | 검증 미완료'
+              msg+='\nGitHub 작업 상태: '+os.environ['JOB_STATUS']
+              if call('sendMessage',{'chat_id':c,'text':msg[:3000],'link_preview_options':{'is_disabled':True}}).get('ok') is not True: raise ValueError('Telegram rejected')
+          except Exception: raise SystemExit('Telegram report failed')
+          PYCODE
