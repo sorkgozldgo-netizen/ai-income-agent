@@ -1,0 +1,180 @@
+name: We Revenue Engine v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [demo, inspect, repair]
+        default: inspect
+  schedule:
+    - cron: '39 0,6,12,18 * * *'
+permissions: {}
+concurrency:
+  group: we-revenue-engine
+  cancel-in-progress: false
+jobs:
+  engine:
+    if: ${{ github.event_name != 'schedule' || vars.WE_REVENUE_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'repair' || inputs.mode || 'inspect' }}
+      TOKEN: ${{ secrets.WE_402INDEX_TOKEN }}
+      TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Audit and repair own catalog only
+        run: |
+          python3 - <<'PY'
+          import os, re, json, sys, datetime as dt, urllib.request, urllib.error, urllib.parse
+          from decimal import Decimal, InvalidOperation
+          from collections import Counter
+          from statistics import median
+          DOMAIN='ai-income-seller.slrkgozldgo.workers.dev'
+          API='https://402index.io/api/v1'
+          VERSION='We Revenue Engine v0.1'
+          EXPECTED={'/v1/json-format':'0.01','/v1/csv-to-json':'0.01','/v1/text-deduplicate':'0.01','/v1/rsi':'0.03','/v1/moving-average':'0.03','/v1/volatility':'0.03','/v1/technical-analysis':'0.05'}
+          # Exact endpoint allowlist from the operator-provided catalog.
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def call(url,method='GET',body=None):
+              req=urllib.request.Request(url,method=method,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Revenue-Engine'})
+              with opener.open(req,timeout=15) as r:
+                  raw=r.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response limit')
+                  return json.loads(raw)
+          def list_services(query,limit=50):
+              r=call(API+'/services?'+urllib.parse.urlencode({'q':query,'protocol':'x402','limit':limit}))
+              rows=r.get('services') if isinstance(r,dict) else None
+              if not isinstance(rows,list): raise ValueError('catalog schema')
+              return rows
+          def money(value):
+              if isinstance(value,bool): raise ValueError('price')
+              n=Decimal(str(value))
+              if not n.is_finite() or n<0: raise ValueError('price')
+              return n
+          def own_path(x):
+              if not isinstance(x,dict): return None
+              url=x.get('url')
+              if not isinstance(url,str): return None
+              for path in EXPECTED:
+                  if url=='https://'+DOMAIN+path and x.get('protocol')=='x402': return path
+              return None
+          def identity(x,path):
+              return own_path(x)==path and isinstance(x.get('id'),str) and re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',x['id']) and isinstance(x.get('name'),str) and x['name'].startswith('AI Income Seller - ') and 1<=len(x['name'])<=200 and not any(ord(c)<32 for c in x['name'])
+          def safe_listing(x,path):
+              try:
+                  return bool(identity(x,path) and x.get('payment_asset')=='USDC' and x.get('payment_network')=='Base' and money(x['price_usd'])==Decimal(EXPECTED[path]) and x.get('health_status')=='healthy' and x.get('x402_payment_valid')==1 and type(x.get('domain_verified')) in (int,bool) and x['domain_verified'] in (0,1))
+              except (KeyError,ValueError,TypeError,InvalidOperation): return False
+          def inventory(rows):
+              grouped={p:[] for p in EXPECTED}
+              for x in rows:
+                  p=own_path(x)
+                  if p: grouped[p].append(x)
+              return grouped
+          def detail(ident): return call(API+'/services/'+ident)
+          def repair_one(x,path,token):
+              if not safe_listing(x,path) or x['domain_verified']!=0: return '보류'
+              d=detail(x['id'])
+              if not isinstance(d,dict) or not safe_listing(d,path) or d['id']!=x['id'] or d['name']!=x['name']: return '상세 불일치'
+              if d['domain_verified']==1: return '이미 인증'
+              # Only the existing name is sent; no price, category, payout, or service logic changes.
+              y=call(API+'/services/'+d['id'],'PATCH',{'domain':DOMAIN,'verification_token':token,'name':d['name']})
+              if not isinstance(y,dict) or not safe_listing(y,path) or y['id']!=d['id'] or y['name']!=d['name'] or y['domain_verified']!=1: return '응답 미확인 (재시도 금지)'
+              return '인증 갱신 응답 확인'
+          def compare(query):
+              rows=list_services(query,30)
+              vals=[]; seen=set()
+              for x in rows:
+                  if not isinstance(x,dict): continue
+                  u=x.get('url','')
+                  try:
+                      parsed=urllib.parse.urlsplit(u)
+                      if parsed.scheme!='https' or not parsed.hostname or parsed.hostname==DOMAIN or u in seen: continue
+                      if x.get('protocol')!='x402' or x.get('payment_asset')!='USDC' or x.get('payment_network')!='Base' or x.get('health_status')!='healthy' or x.get('x402_payment_valid')!=1: continue
+                      p=money(x.get('price_usd'))
+                      if p<=0: continue
+                  except (ValueError,TypeError,InvalidOperation): continue
+                  seen.add(u); vals.append(p)
+              if not vals: return query+': 비교 표본 없음'
+              return f'{query}: 검색 표본 {len(vals)}개 / 표시 USD 중앙값 {median(vals):f} / 범위 {min(vals):f}~{max(vals):f}'
+          def notify(msg):
+              t=os.getenv('TG_TOKEN',''); chat=os.getenv('TG_CHAT','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',t) or not chat.isdigit(): raise ValueError('telegram configuration')
+              base='https://api.telegram.org/bot'+t
+              r=call(base+'/getChat','POST',{'chat_id':chat})
+              if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=chat: raise ValueError('private chat required')
+              r=call(base+'/sendMessage','POST',{'chat_id':chat,'text':msg[:3900],'link_preview_options':{'is_disabled':True}})
+              if r.get('ok') is not True: raise ValueError('telegram rejected')
+          def selftest():
+              p='/v1/rsi'; x={'url':'https://'+DOMAIN+p,'id':'12345678-1234-1234-1234-123456789abc','name':'AI Income Seller - RSI','protocol':'x402','payment_asset':'USDC','payment_network':'Base','price_usd':0.03,'health_status':'healthy','x402_payment_valid':1,'domain_verified':0}
+              assert safe_listing(x,p)
+              assert not safe_listing(dict(x,url='https://'+DOMAIN+'.evil.test'+p),p)
+              assert not safe_listing(dict(x,price_usd='0.04'),p)
+              assert not safe_listing(dict(x,health_status='down'),p)
+              assert len(inventory([x,x])[p])==2
+              assert not safe_listing(dict(x,id='../evil'),p)
+              global call
+              original=call; requests=[]
+              def fake(url,method='GET',body=None):
+                  requests.append((url,method,body))
+                  return dict(x,domain_verified=1) if method=='PATCH' else x
+              try:
+                  call=fake
+                  assert repair_one(x,p,'test')=='인증 갱신 응답 확인'
+                  assert requests[1][2]=={'domain':DOMAIN,'verification_token':'test','name':x['name']}
+                  assert repair_one(dict(x,domain_verified=1),p,'test')=='보류'
+                  assert len(requests)==2
+              finally: call=original
+              print('Offline checks passed: exact URL, duplicate, health, price, ID, limited PATCH, skip verified')
+          def main():
+              selftest()
+              if '--offline-test' in sys.argv: return
+              mode=os.getenv('MODE','inspect')
+              if mode=='demo': notify(VERSION+' | 모의 검사 통과. 외부 상품 조회·변경 없음.'); return
+              if mode not in ('inspect','repair'): raise ValueError('mode')
+              now=dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
+              lines=[VERSION+' | 상품 자동 관리',now.strftime('%Y-%m-%d %H:%M KST'),'모드: '+mode]
+              grouped=inventory(list_services('ai-income-seller'))
+              counts=Counter(); token=os.getenv('TOKEN',''); auth=bool(re.fullmatch(r'[a-fA-F0-9]{64}',token))
+              stopped=False
+              for p,items in grouped.items():
+                  if len(items)!=1:
+                      counts['누락/중복']+=1; lines.append(p+': 목록 누락/중복'); continue
+                  x=items[0]
+                  if not safe_listing(x,p):
+                      counts['조건 불일치']+=1; lines.append(p+': 가격/상태/형식 불일치, 변경 금지'); continue
+                  if x['domain_verified']==1:
+                      counts['이미 인증']+=1; lines.append(p+': 정상 / 인증 완료'); continue
+                  if mode=='inspect' or stopped or not auth:
+                      counts['미인증 보류']+=1; lines.append(p+': 정상 / 인증 갱신 보류'); continue
+                  try:
+                      result=repair_one(x,p,token)
+                      if result not in ('인증 갱신 응답 확인','이미 인증'): stopped=True
+                  except urllib.error.HTTPError as e:
+                      result='HTTP '+str(e.code)+' / 추가 변경 중단'; stopped=True
+                  except Exception:
+                      result='결과 미확인 / 추가 변경 중단'; stopped=True
+                  counts[result]+=1; lines.append(p+': '+result)
+              lines+=['','집계: '+', '.join(f'{k} {v}' for k,v in counts.items()),'','[경쟁 상품 검색 표본]']
+              # Two directory queries only; never call competitor paid endpoints.
+              if stopped: lines.append('변경 오류 후 추가 조회 보류')
+              else:
+                  for q in ('JSON formatter','technical analysis RSI'):
+                      try: lines.append(compare(q))
+                      except urllib.error.HTTPError as e:
+                          lines.append('검색 중단: HTTP '+str(e.code)); break
+                      except Exception: lines.append('검색 실패 / 추가 조회 중단'); break
+              lines+=['검색 표본은 기능·용량·실제 수요가 동일하다는 뜻이 아님. 가격 자동 변경 없음.','실제 구매·결제·정산·매출 미확인. AI 호출·유료 요청·송금 없음.']
+              notify('\n'.join(lines))
+              if stopped or (mode=='repair' and not auth): raise SystemExit('Repair incomplete; see private report')
+          if __name__=='__main__':
+              try: main()
+              except Exception as e:
+                  # Never expose URLs, bodies, tokens or exception messages in logs.
+                  reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                  try: notify(VERSION+' | 중단: '+reason+' / 자동 결제·재시도 없음')
+                  except Exception: pass
+                  raise SystemExit('Engine stopped: '+reason)
+          PY
