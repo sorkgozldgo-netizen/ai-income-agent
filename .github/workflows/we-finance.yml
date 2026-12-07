@@ -1,0 +1,165 @@
+name: We Finance v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline checks / live: read-only finance report'
+        type: choice
+        options: [demo, live]
+        default: demo
+  schedule:
+    - cron: '53 1 * * *'
+permissions: {}
+concurrency:
+  group: we-finance
+  cancel-in-progress: false
+jobs:
+  report:
+    if: ${{ github.event_name != 'schedule' || vars.WE_MEMORY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      MEMORY_TOKEN: ${{ secrets.WE_MEMORY_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Read-only financial summary
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, base64, datetime as dt, urllib.request, urllib.error
+          from collections import Counter
+          V='We Finance v0.1'
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          DEST='sorkgozldgo-netizen/we-memory'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          STATES={'received','reserved','accepted','rejected','unknown'}
+          CURRENCIES={'USD':2,'USDC':6,'KRW':0}
+          KINDS={'receipt','refund','expense'}
+          CATEGORIES={'service','ai','hosting','platform','other'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,headers,body=None):
+              req=urllib.request.Request(url,headers=headers,data=None if body is None else json.dumps(body,ensure_ascii=False).encode())
+              with opener.open(req,timeout=20) as r:
+                  raw=r.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response size')
+                  return json.loads(raw)
+          def gh(path,token):
+              if not token or path not in ('','/contents/orders.json?ref=main','/contents/finance.json?ref=main'): raise ValueError('read path')
+              return request('https://api.github.com/repos/'+DEST+path,{'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'We-Finance'})
+          def private(token):
+              r=gh('',token)
+              if r.get('full_name','').lower()!=DEST or r.get('private') is not True or r.get('visibility')!='private' or r.get('default_branch')!='main': raise ValueError('private repository required')
+          def readfile(name,token):
+              if name not in ('orders','finance'): raise ValueError('filename')
+              try: r=gh('/contents/'+name+'.json?ref=main',token)
+              except urllib.error.HTTPError as e:
+                  if e.code==404: return None
+                  raise
+              if r.get('type')!='file' or r.get('encoding')!='base64' or not re.fullmatch(r'[0-9a-f]{40}',str(r.get('sha',''))): raise ValueError('file metadata')
+              return json.loads(base64.b64decode(r['content']))
+          def date(s):
+              if not isinstance(s,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',s): raise ValueError('date')
+              return dt.date.fromisoformat(s)
+          def schema(d,key,limit):
+              if not isinstance(d,dict) or set(d)!={'schema',key} or type(d['schema']) is not int or d['schema']!=1 or not isinstance(d[key],list) or len(d[key])>limit: raise ValueError('schema '+key)
+              return d[key]
+          def orders(d,today):
+              rows=schema(d,'orders',100); seen=set()
+              for r in rows:
+                  if not isinstance(r,dict) or set(r)!={'id','date','service','quote_usd_cents','state','dispatch_run_id'}: raise ValueError('order fields')
+                  day=date(r['date']); ident='WE-TEST-'+day.strftime('%Y%m%d'); rid=r['dispatch_run_id']
+                  if day>today or r['id']!=ident or ident in seen or r['service']!='translation_sample' or type(r['quote_usd_cents']) is not int or r['quote_usd_cents']!=300 or r['state'] not in STATES: raise ValueError('order value')
+                  if (r['state']=='received' and rid is not None) or (r['state']!='received' and (type(rid) is not int or rid<1)): raise ValueError('dispatch identity')
+                  seen.add(ident)
+              return rows
+          def finance(d,today):
+              rows=schema(d,'entries',5000); seen=set(); refs=set()
+              for r in rows:
+                  if not isinstance(r,dict) or set(r)!={'id','date','currency','kind','category','amount_minor','evidence_id'}: raise ValueError('finance fields')
+                  day=date(r['date']); ident=r['id']; ref=r['evidence_id']; amount=r['amount_minor']
+                  # Only opaque locally assigned references; no customer text, URLs, wallet keys or invoice originals.
+                  if not isinstance(ident,str) or not re.fullmatch(r'FIN-[0-9]{8}-[0-9]{4,8}',ident) or ident in seen or ident[4:12]!=day.strftime('%Y%m%d'): raise ValueError('entry id')
+                  if not isinstance(ref,str) or not re.fullmatch(r'EVID-[0-9]{8}-[0-9]{4,8}',ref) or ref in refs: raise ValueError('evidence id')
+                  if day>today or r['currency'] not in CURRENCIES or r['kind'] not in KINDS or r['category'] not in CATEGORIES or type(amount) is not int or not 0<amount<=10**15: raise ValueError('entry value')
+                  if (r['kind'] in ('receipt','refund')) != (r['category']=='service'): raise ValueError('category mismatch')
+                  seen.add(ident); refs.add(ref)
+              return rows
+          def fmt(amount,currency):
+              n=CURRENCIES[currency]; sign='-' if amount<0 else ''; a=abs(amount); q,r=divmod(a,10**n)
+              return sign+format(q,',')+(f'.{r:0{n}d}' if n else '')+' '+currency
+          def totals(rows):
+              result={}
+              for r in rows:
+                  a=result.setdefault(r['currency'],Counter()); a[r['kind']]+=r['amount_minor']
+              return result
+          def report(od,fd,today):
+              lines=[V+' | 사업 회계 조회',today.isoformat()+' KST','[가상 주문 — 실제 매출 제외]']
+              if od is None: lines.append('주문 원장 없음 또는 조회 불가: 집계 보류')
+              else:
+                  rs=orders(od,today); month=[r for r in rs if r['date'][:7]==today.isoformat()[:7]]; daily=[r for r in rs if r['date']==today.isoformat()]; c=Counter(r['state'] for r in rs)
+                  lines.extend([f'누적 {len(rs)}건 / 오늘 {len(daily)}건 / 이번 달 {len(month)}건', '누적 가상 견적: '+fmt(sum(r['quote_usd_cents'] for r in rs),'USD'), '상태: '+', '.join(f'{k} {c[k]}' for k in sorted(STATES)), 'accepted는 배정 접수이며 업무 완료 또는 매출이 아님.'])
+              lines.extend(['','[실제 현금흐름 — 수동 증빙 원장]'])
+              if fd is None: lines.append('finance.json 없음 또는 접근 불가: 입금·환불·운영 비용 미확인. 실제 순이익 산출 보류.')
+              else:
+                  rs=finance(fd,today); lines.append(f'증빙 참조가 등록된 기록 {len(rs)}건 (증빙 원본 및 입금 API 미검증)')
+                  for label,subset in [('오늘',[r for r in rs if r['date']==today.isoformat()]),('이번 달',[r for r in rs if r['date'][:7]==today.isoformat()[:7]]),('전체 보관',[r for r in rs])]:
+                      lines.append(label+f' / 기록 {len(subset)}건')
+                      sums=totals(subset)
+                      if not sums: lines.append('  등록 내역 없음 (실제 0원 확정 아님)')
+                      for cur,a in sorted(sums.items()):
+                          lines.append('  '+cur+': 입금 '+fmt(a['receipt'],cur)+' / 환불 '+fmt(a['refund'],cur)+' / 비용 '+fmt(a['expense'],cur)+' / 등록 순현금흐름 '+fmt(a['receipt']-a['refund']-a['expense'],cur))
+                  lines.append('누락 비용·미수금·세금·환율 등 미검증: 순이익 산출 보류.')
+              lines.extend(['','AI 호출·원장 변경·주문·결제·송금 없음. 통화별 집계, 환산하지 않음. 실제 증빙 대조는 별도 필요.'])
+              return '\n'.join(lines)
+          def notify(s):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              root='https://api.telegram.org/bot'+token; headers={'Content-Type':'application/json'}
+              r=request(root+'/getChat',headers,{'chat_id':chat})
+              if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=chat: raise ValueError('private chat required')
+              if len(s)>3500: raise ValueError('report length')
+              if request(root+'/sendMessage',headers,{'chat_id':chat,'text':s,'link_preview_options':{'is_disabled':True}}).get('ok') is not True: raise ValueError('telegram rejected')
+          def selftest():
+              day=dt.date(2026,12,7); od={'schema':1,'orders':[{'id':'WE-TEST-20261207','date':str(day),'service':'translation_sample','quote_usd_cents':300,'state':'accepted','dispatch_run_id':123}]}
+              def entry(i,kind,amount,category='service',currency='USD',d='2026-12-07'):
+                  return {'id':'FIN-'+d.replace('-','')+f'-{i:04d}','date':d,'currency':currency,'kind':kind,'category':category,'amount_minor':amount,'evidence_id':f'EVID-20261207-{i:04d}'}
+              f={'schema':1,'entries':[entry(1,'receipt',1000),entry(2,'refund',100),entry(3,'expense',200,'ai'),entry(4,'receipt',1000000,currency='USDC'),entry(5,'expense',3000,'hosting','KRW','2026-11-30')]}
+              msg=report(od,None,day); assert '3.00 USD' in msg and '순이익 산출 보류' in msg and '실제 매출 제외' in msg
+              msg=report(od,f,day); assert '7.00 USD' in msg and '1.000000 USDC' in msg and '-3,000 KRW' in msg
+              assert totals(finance(f,day))['USD']['receipt']==1000
+              assert '실제 0원 확정 아님' in report(od,{'schema':1,'entries':[]},day)
+              for bad in ([entry(1,'receipt',100),entry(1,'receipt',100)], [entry(1,'receipt',-1)], [entry(1,'receipt',100,'ai')], [dict(entry(1,'receipt',100),customer='x')], [entry(1,'receipt',100,d='2026-12-08')], [entry(1,'receipt',True)], [dict(entry(2,'receipt',100),evidence_id='wallet secret')]):
+                  try: finance({'schema':1,'entries':bad},day)
+                  except ValueError: continue
+                  raise AssertionError('invalid entries accepted')
+              global gh
+              old=gh
+              try:
+                  gh=lambda *a:{'full_name':DEST,'private':False,'visibility':'public','default_branch':'main'}
+                  try: private('dummy')
+                  except ValueError: pass
+                  else: raise AssertionError('public accepted')
+                  gh=lambda *a:{'full_name':DEST,'private':True,'visibility':'private','default_branch':'main'}
+                  private('dummy')
+              finally: gh=old
+              print('Offline checks passed: synthetic separation, missing ledger, currency, daily/monthly, invalid entries, private guard')
+          def main():
+              selftest()
+              if os.getenv('MODE')=='demo': notify(V+' | 모의 검사 통과\n가상 견적 분리·미확인 원장·통화별 집계·중복 및 잘못된 기록 차단·비공개 저장소 보호. 실제 원장 조회 없음.'); return
+              if os.getenv('MODE')!='live' or os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('mode/repository')
+              token=os.getenv('MEMORY_TOKEN',''); private(token)
+              notify(report(readfile('orders',token),readfile('finance',token),dt.datetime.now(KST).date()))
+          if __name__=='__main__':
+              import sys
+              if '--offline-test' in sys.argv: selftest()
+              else:
+                  try: main()
+                  except Exception as e:
+                      reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                      try: notify(V+' | 조회 중단: '+reason+' / 자동 재시도 없음.')
+                      except Exception: pass
+                      raise SystemExit('Finance stopped: '+reason)
+          PYCODE
