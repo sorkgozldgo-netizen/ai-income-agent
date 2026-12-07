@@ -1,0 +1,178 @@
+name: We Revenue Tracker v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline checks / live: read-only D1 and Base reconciliation'
+        type: choice
+        options: [demo, live]
+        default: demo
+  schedule:
+    - cron: '29 */6 * * *'
+permissions: {}
+concurrency:
+  group: we-revenue-tracker
+  cancel-in-progress: false
+jobs:
+  tracker:
+    if: ${{ github.event_name != 'schedule' || vars.WE_TRACKER_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      CF_ACCOUNT_ID: ${{ vars.WE_CF_ACCOUNT_ID }}
+      CF_D1_ID: ${{ vars.WE_CF_D1_ID }}
+      CF_D1_READ_TOKEN: ${{ secrets.WE_CF_D1_READ_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Reconcile completed orders against finalized USDC transfers
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, datetime as dt, urllib.request, urllib.error, time
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          V='We Revenue Tracker v0.1'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          NETWORK='eip155:8453'
+          USDC='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+          SELLER='0xad808b1e544eed496294525ed86bb9d040025800'
+          TRANSFER='0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+          RPC='https://mainnet.base.org'
+          HASH=re.compile(r'0x[0-9a-f]{64}\Z'); ADDR=re.compile(r'0x[0-9a-f]{40}\Z')
+          LIMIT=40
+          PRICES={'json-format':10000,'csv-to-json':10000,'text-deduplicate':10000,'rsi':30000,'moving-average':30000,'volatility':30000,'technical-analysis':50000}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def call(url,body=None,headers=None):
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Revenue-Tracker',**(headers or {})})
+              with opener.open(req,timeout=12) as res:
+                  raw=res.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response size')
+                  return json.loads(raw)
+          def rpc(method,params):
+              if method not in ('eth_chainId','eth_getBlockByNumber','eth_getTransactionReceipt'): raise ValueError('RPC method')
+              r=call(RPC,{'jsonrpc':'2.0','id':1,'method':method,'params':params})
+              if r.get('id')!=1 or 'error' in r or 'result' not in r: raise ValueError('RPC response')
+              return r['result']
+          def hexint(x):
+              if not isinstance(x,str) or not re.fullmatch(r'0x[0-9a-fA-F]{1,64}',x): raise ValueError('hex')
+              return int(x,16)
+          def d1():
+              account=os.getenv('CF_ACCOUNT_ID',''); database=os.getenv('CF_D1_ID',''); token=os.getenv('CF_D1_READ_TOKEN','')
+              if not re.fullmatch(r'[0-9a-fA-F]{32}',account) or not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',database) or not token: raise ValueError('D1 configuration')
+              url='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+database+'/query'
+              # Fixed read-only query; never fetch request payload, result, nonce or digest.
+              sql="SELECT order_id, network, buyer, service, amount_units, status, tx_hash, updated_at FROM orders WHERE network = ? AND status IN ('completed','settling','needs_review') ORDER BY updated_at DESC, order_id LIMIT 41"
+              r=call(url,{'sql':sql,'params':[NETWORK]}, {'Authorization':'Bearer '+token})
+              if r.get('success') is not True or not isinstance(r.get('result'),list) or len(r['result'])!=1: raise ValueError('D1 response')
+              batch=r['result'][0]
+              if batch.get('success') is not True or not isinstance(batch.get('results'),list) or len(batch['results'])>LIMIT+1: raise ValueError('D1 rows')
+              return batch['results']
+          def validate(rows):
+              if len(rows)>LIMIT: raise ValueError('order limit exceeded')
+              ids=Counter(); txs=Counter()
+              for row in rows:
+                  if not isinstance(row,dict) or row.get('network')!=NETWORK or row.get('status') not in ('completed','settling','needs_review'): raise ValueError('order schema')
+                  ident=row.get('order_id')
+                  if not isinstance(ident,str) or not ident or len(ident)>200: raise ValueError('order id')
+                  ids[ident]+=1
+                  tx=row.get('tx_hash')
+                  if isinstance(tx,str) and HASH.fullmatch(tx.lower()): txs[tx.lower()]+=1
+              return ids,txs
+          def match(row,receipt,head):
+              tx=str(row.get('tx_hash') or '').lower(); buyer=str(row.get('buyer') or '').lower(); amount=row.get('amount_units')
+              if not HASH.fullmatch(tx) or not ADDR.fullmatch(buyer) or buyer==SELLER or type(amount) is not int or PRICES.get(row.get('service'))!=amount: return '주문 필드/가격 불일치',None
+              if not isinstance(receipt,dict) or str(receipt.get('transactionHash','')).lower()!=tx or receipt.get('status')!='0x1': return '거래 미확인/실패',None
+              block=hexint(receipt['blockNumber']); bh=str(receipt.get('blockHash','')).lower()
+              if not HASH.fullmatch(bh): return '블록 정보 오류',None
+              if block>head: return '최종 확정 대기',None
+              topics=[TRANSFER,'0x'+'0'*24+buyer[2:],'0x'+'0'*24+SELLER[2:]]
+              logs=receipt.get('logs')
+              if not isinstance(logs,list): return '거래 로그 오류',None
+              # A completed order must match exactly one genuine USDC transfer event.
+              matches=[]
+              for log in logs:
+                  if not isinstance(log,dict) or str(log.get('address','')).lower()!=USDC: continue
+                  t=log.get('topics'); data=log.get('data')
+                  if not isinstance(t,list) or [str(i).lower() for i in t]!=topics: continue
+                  if not isinstance(data,str) or not HASH.fullmatch(data.lower()): continue
+                  if int(data,16)==amount and log.get('removed') is not True and str(log.get('transactionHash','')).lower()==tx and str(log.get('blockHash','')).lower()==bh: matches.append(log)
+              if len(matches)!=1: return 'USDC 수신 증빙 불일치',None
+              return None,(block,bh,amount)
+          def check(row,ids,txs,head,now):
+              if row['status']!='completed': return '정산 확인 필요',None
+              tx=str(row.get('tx_hash') or '').lower()
+              if ids[row['order_id']]!=1 or txs[tx]!=1: return '거래/주문 중복 또는 누락',None
+              if not HASH.fullmatch(tx): return '거래 해시 오류',None
+              try:
+                  reason,data=match(row,rpc('eth_getTransactionReceipt',[tx]),head)
+                  if reason: return reason,None
+                  block,bh,amount=data
+                  b=rpc('eth_getBlockByNumber',[hex(block),False])
+                  if not isinstance(b,dict) or hexint(b['number'])!=block or str(b.get('hash','')).lower()!=bh: return '정식 블록 불일치',None
+                  day=dt.datetime.fromtimestamp(hexint(b['timestamp']),dt.timezone.utc).astimezone(KST)
+                  if day>now: return '블록 시간 오류',None
+                  return None,(day.date().isoformat(),amount,row['service'])
+              except Exception: return 'RPC/증빙 조회 실패',None
+          def fmt(n): return f'{n//1000000}.{n%1000000:06d} USDC'
+          def report(rows,checked,now):
+              valid=[v for reason,v in checked if reason is None]; rejected=Counter(r for r,v in checked if r)
+              day=now.astimezone(KST).date().isoformat(); month=day[:7]
+              out=[V+' | 실제 결제 증빙 대조',now.astimezone(KST).strftime('%Y-%m-%d %H:%M KST'),f'D1 메인넷 주문 {len(rows)}건 / 거래 대조 완료 {len(valid)}건']
+              for label,subset in [('오늘',[x for x in valid if x[0]==day]),('이번 달',[x for x in valid if x[0].startswith(month)]),('현재 주문 원장 전체',valid)]:
+                  out.append(f'{label}: {len(subset)}건 / {fmt(sum(x[1] for x in subset))}')
+              out.append('미확인: '+(', '.join(f'{k} {v}건' for k,v in rejected.items()) or '없음'))
+              for service in sorted(set(x[2] for x in valid)):
+                  s=[x for x in valid if x[2]==service]; out.append(f'{service}: {len(s)}건 / {fmt(sum(x[1] for x in s))}')
+              out.extend(['D1 완료 주문과 Base 확정 USDC 수신 거래가 일치한 금액만 집계. 일반 입금·테스트넷·가상 주문 제외. 같은 거래 해시 중복 차단.','0건은 대조 범위 내 확인된 판매 없음이며 지갑 잔액/전체 수익 0이 아님. 환불·수수료·비용 미반영, 순이익 아님.','조회 전용. Finance 원장 변경·AI 호출·결제·송금 없음.'])
+              return '\n'.join(out)
+          def notify(msg):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              root='https://api.telegram.org/bot'+token
+              r=call(root+'/getChat',{'chat_id':chat})
+              if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=chat: raise ValueError('private chat required')
+              if call(root+'/sendMessage',{'chat_id':chat,'text':msg,'link_preview_options':{'is_disabled':True}}).get('ok') is not True: raise ValueError('telegram rejected')
+          def selftest():
+              tx='0x'+'a'*64; bh='0x'+'b'*64; buyer='0x'+'c'*40
+              row={'order_id':'demo','network':NETWORK,'buyer':buyer,'service':'rsi','amount_units':30000,'status':'completed','tx_hash':tx}
+              log={'address':USDC,'topics':[TRANSFER,'0x'+'0'*24+buyer[2:],'0x'+'0'*24+SELLER[2:]],'data':'0x'+format(30000,'064x'),'transactionHash':tx,'blockHash':bh,'removed':False}
+              rec={'transactionHash':tx,'status':'0x1','blockNumber':'0x10','blockHash':bh,'logs':[log]}
+              assert match(row,rec,16)==(None,(16,bh,30000))
+              assert match(row,rec,15)[0]=='최종 확정 대기'
+              for bad in [dict(rec,status='0x0'),dict(rec,logs=[]),dict(rec,logs=[dict(log,address=SELLER)]),dict(rec,logs=[dict(log,data='0x'+format(1,'064x'))]),dict(rec,logs=[dict(log,removed=True)]),dict(rec,logs=[log,log])]: assert match(row,bad,16)[0]
+              assert match(dict(row,buyer=SELLER),rec,16)[0]
+              ids,txs=validate([row,dict(row,order_id='other')]); assert txs[tx]==2
+              now=dt.datetime(2026,12,7,6,tzinfo=dt.timezone.utc)
+              assert check(row,ids,txs,16,now)[0]
+              assert '0.030000 USDC' in report([row],[(None,('2026-12-07',30000,'rsi'))],now)
+              assert '0.000000 USDC' in report([],[],now)
+              try: validate([row]*(LIMIT+1))
+              except ValueError: pass
+              else: raise AssertionError('limit')
+              print('Offline checks passed')
+          def main():
+              selftest()
+              import sys
+              if '--offline-test' in sys.argv: return
+              mode=os.getenv('MODE','demo')
+              if mode=='demo': notify(V+' | 모의 검사 통과 / 실제 D1·Base 조회 없음'); return
+              if mode!='live' or os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('mode/repository')
+              rows=d1(); ids,txs=validate(rows)
+              if hexint(rpc('eth_chainId',[]))!=8453: raise ValueError('chain ID')
+              b=rpc('eth_getBlockByNumber',['finalized',False]); head=hexint(b['number'])
+              now=dt.datetime.now(dt.timezone.utc)
+              with ThreadPoolExecutor(max_workers=3) as pool: checked=list(pool.map(lambda r:check(r,ids,txs,head,now),rows))
+              notify(report(rows,checked,now))
+              if any(r=='RPC/증빙 조회 실패' for r,v in checked): raise SystemExit('Partial evidence failure')
+          if __name__=='__main__':
+              try: main()
+              except Exception as e:
+                  why='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                  try: notify(V+' | 조회 중단: '+why+' / 매출 집계 보류. D1 설정 또는 주문 상한 및 API 상태 확인.')
+                  except Exception: pass
+                  raise SystemExit('Tracker stopped: '+why)
+          PYCODE
