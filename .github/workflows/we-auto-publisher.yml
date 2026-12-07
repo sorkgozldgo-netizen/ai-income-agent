@@ -1,4 +1,4 @@
-name: We Auto Publisher v0.1
+name: We Auto Publisher v0.2
 "on":
   workflow_dispatch:
     inputs:
@@ -6,6 +6,11 @@ name: We Auto Publisher v0.1
         description: 'Optional Product Lab run ID; blank uses latest successful run'
         type: string
         required: false
+      mode:
+        description: "validate: package only / deploy: isolated free preview"
+        type: choice
+        options: [validate, deploy]
+        default: validate
   workflow_run:
     workflows: ['We Product Lab v0.1']
     types: [completed]
@@ -20,7 +25,7 @@ jobs:
   validate:
     if: ${{ github.event_name == 'workflow_dispatch' || (vars.WE_PUBLISHER_ENABLED == 'true' && github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Verify approved Lab artifact and build isolated preview
         env:
@@ -161,14 +166,14 @@ jobs:
               rid,a,src=select_run()
               p,sample=verify_zip(signed_zip(a['id']),a['digest'],src)
               test_and_package(src,p,sample)
-              return f'Lab run: {rid}\n상품: {p}\n원본 코드·결과물 해시 일치 / 독립 기능·HTTP 검사 통과\n고정 샘플 미리보기 패키지 생성 완료\n실제 배포·판매 등록·결제 없음. Cloudflare 별도 Worker 배포 권한 미연결.'
+              return f'Lab run: {rid}\n상품: {p}\n원본 코드·결과물 해시 일치 / 독립 기능·HTTP 검사 통과\n고정 샘플 미리보기 패키지 생성 완료\n검증 단계 완료. 배포 여부는 아래 결과 참조. 유료 판매·결제 없음.'
           if __name__=='__main__':
               try:
                   if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
                   msg=main(); status=0
               except Exception as e:
                   msg='검증 보류: '+(str(e) if type(e) is ValueError and re.fullmatch(r'[a-zA-Z /_-]{1,80}',str(e)) else type(e).__name__)+'\n배포·판매 등록·결제 없음.';status=1
-              Path('publisher-report.txt').write_text('We Auto Publisher v0.1 | 배포 후보 검증\n'+dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')+'\n'+msg,encoding='utf8')
+              Path('publisher-report.txt').write_text('We Auto Publisher v0.2 | 배포 후보 검증\n'+dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')+'\n'+msg,encoding='utf8')
               sys.exit(status)
           PYCODE
       - name: Store preview package
@@ -178,6 +183,87 @@ jobs:
           path: we-publisher-output/
           if-no-files-found: error
           retention-days: 3
+      - name: Deploy only pre-created isolated preview Worker
+        if: ${{ success() && vars.WE_PREVIEW_DEPLOY_ENABLED == 'true' && (github.event_name == 'workflow_run' || inputs.mode == 'deploy') }}
+        env:
+          CF_ACCOUNT_ID: ${{ vars.WE_CF_ACCOUNT_ID }}
+          CF_PREVIEW_TOKEN: ${{ secrets.WE_CF_PREVIEW_DEPLOY_TOKEN }}
+        run: |
+          python3 - <<'PYCODE'
+          import os, re, json, hashlib, urllib.request, urllib.error, uuid
+          from pathlib import Path
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          NAME='we-product-lab'
+          ORIGIN='https://we-product-lab.slrkgozldgo.workers.dev'
+          OUT=Path('we-publisher-output')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          op=urllib.request.build_opener(NoRedirect())
+          def request(url,method='GET',body=None,headers=None):
+              with op.open(urllib.request.Request(url,data=body,headers=headers or {},method=method),timeout=20) as r:
+                  raw=r.read(1048577)
+              if len(raw)>1048576: raise ValueError('response size')
+              return json.loads(raw)
+          def cf(account,token,suffix,method='GET',body=None,ctype=None):
+              if not re.fullmatch(r'[a-f0-9]{32}',account) or not token or suffix not in ('','/settings','/subdomain'): raise ValueError('configuration')
+              if (method,suffix) not in [('GET','/settings'),('GET','/subdomain'),('PUT','')]: raise ValueError('operation blocked')
+              h={'Authorization':'Bearer '+token,'Accept':'application/json'}
+              if ctype: h['Content-Type']=ctype
+              d=request('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/'+NAME+suffix,method,body,h)
+              if d.get('success') is not True or d.get('errors'): raise ValueError('Cloudflare rejected')
+              return d.get('result')
+          def package(product,worker):
+              if not 0<len(product)<65536 or not 0<len(worker)<16384: raise ValueError('file size')
+              match=re.search(rb'export const productId="(json-shape|json-flatten|text-stats)";',product)
+              if not match: raise ValueError('product id')
+              if worker.count(b'previewOnly:true,paymentsEnabled:false')!=2: raise ValueError('preview format')
+              rev=hashlib.sha256(product+b'\0'+worker).hexdigest()
+              worker=worker.replace(b'previewOnly:true,paymentsEnabled:false',b'previewOnly:true,paymentsEnabled:false,revision:"'+rev.encode()+b'"')
+              boundary='we-'+uuid.uuid4().hex
+              parts=[]
+              for name,filename,typ,data in [('metadata',None,'application/json',json.dumps({'main_module':'worker.mjs','compatibility_date':'2026-12-07','bindings':[]}).encode()),('worker.mjs','worker.mjs','application/javascript+module',worker),('product.mjs','product.mjs','application/javascript+module',product)]:
+                  disposition=f'Content-Disposition: form-data; name="{name}"'+(f'; filename="{filename}"' if filename else '')
+                  parts.append(('--'+boundary+'\r\n'+disposition+'\r\nContent-Type: '+typ+'\r\n\r\n').encode()+data+b'\r\n')
+              return match.group(1).decode(),rev,b''.join(parts)+('--'+boundary+'--\r\n').encode(),'multipart/form-data; boundary='+boundary
+          
+          def healthy(d,p,rev):
+              return isinstance(d,dict) and d.get('ok') is True and d.get('productId')==p and d.get('previewOnly') is True and d.get('paymentsEnabled') is False and d.get('revision')==rev
+          
+          def deploy():
+              if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
+              a=os.environ.get('CF_ACCOUNT_ID',''); t=os.environ.get('CF_PREVIEW_TOKEN','')
+              p,rev,body,typ=package((OUT/'product.mjs').read_bytes(),(OUT/'worker.mjs').read_bytes())
+              # Verify the pre-created isolated Worker has no resource bindings and its public route is enabled.
+              settings=cf(a,t,'/settings')
+              if not isinstance(settings,dict) or settings.get('bindings')!=[]: raise ValueError('worker bindings not empty or unknown')
+              sub=cf(a,t,'/subdomain')
+              if not isinstance(sub,dict) or sub.get('enabled') is not True: raise ValueError('workers.dev disabled')
+              try: current=request(ORIGIN+'/health')
+              except (urllib.error.URLError,ValueError,TimeoutError): current=None
+              if healthy(current,p,rev):
+                  return '이미 동일 버전 공개 확인 / 중복 배포 생략: '+ORIGIN+'/preview'
+              cf(a,t,'','PUT',body,typ)
+              # A successful upload is not itself a successful public health check. Do not redeploy on uncertainty.
+              import time
+              for _ in range(3):
+                  try:
+                      h=request(ORIGIN+'/health'); d=request(ORIGIN+'/preview')
+                      expected=json.loads((OUT/'sample.json').read_text())
+                      if healthy(h,p,rev) and isinstance(d,dict) and d.get('productId')==p and d.get('revision')==rev and d.get('paymentsEnabled') is False and d.get('previewOnly') is True and d.get('input')==expected['input'] and d.get('result')==expected['output']:
+                          return '공개 미리보기 배포 및 응답 확인: '+ORIGIN+'/preview'
+                  except (urllib.error.URLError,ValueError,TimeoutError): pass
+                  time.sleep(3)
+              raise ValueError('upload accepted but public verification pending')
+          
+          if __name__=='__main__':
+              f=Path('publisher-report.txt')
+              try:
+                  msg=deploy(); status=0
+              except Exception as e:
+                  msg='배포 확인 보류: '+(str(e) if type(e) is ValueError and re.fullmatch(r'[A-Za-z ._/ -]{1,100}',str(e)) else 'HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__);status=1
+              with f.open('a',encoding='utf8') as log: log.write('\n[무료 미리보기] '+msg+'\n유료 판매 등록·결제·송금 없음. 기존 판매 서버 미변경.')
+              raise SystemExit(status)
+          PYCODE
       - name: Report validation result
         if: ${{ always() }}
         env:
@@ -200,7 +286,7 @@ jobs:
               r=call('getChat',{'chat_id':c})
               if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=c: raise ValueError('private chat')
               f=Path('publisher-report.txt')
-              msg=f.read_text(encoding='utf8') if f.exists() else 'We Auto Publisher v0.1 | 검증 미완료'
+              msg=f.read_text(encoding='utf8') if f.exists() else 'We Auto Publisher v0.2 | 검증 미완료'
               msg+='\nGitHub 작업 상태: '+os.environ['JOB_STATUS']
               if call('sendMessage',{'chat_id':c,'text':msg[:3000],'link_preview_options':{'is_disabled':True}}).get('ok') is not True: raise ValueError('Telegram rejected')
           except Exception: raise SystemExit('Telegram report failed')
