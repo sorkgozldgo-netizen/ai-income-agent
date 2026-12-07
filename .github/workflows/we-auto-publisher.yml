@@ -1,4 +1,4 @@
-name: We Auto Publisher v0.2
+name: We Auto Publisher v0.3
 "on":
   workflow_dispatch:
     inputs:
@@ -25,7 +25,7 @@ jobs:
   validate:
     if: ${{ github.event_name == 'workflow_dispatch' || (vars.WE_PUBLISHER_ENABLED == 'true' && github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - name: Verify approved Lab artifact and build isolated preview
         env:
@@ -173,7 +173,7 @@ jobs:
                   msg=main(); status=0
               except Exception as e:
                   msg='검증 보류: '+(str(e) if type(e) is ValueError and re.fullmatch(r'[a-zA-Z /_-]{1,80}',str(e)) else type(e).__name__)+'\n배포·판매 등록·결제 없음.';status=1
-              Path('publisher-report.txt').write_text('We Auto Publisher v0.2 | 배포 후보 검증\n'+dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')+'\n'+msg,encoding='utf8')
+              Path('publisher-report.txt').write_text('We Auto Publisher v0.3 | 배포 후보 검증\n'+dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')+'\n'+msg,encoding='utf8')
               sys.exit(status)
           PYCODE
       - name: Store preview package
@@ -200,7 +200,7 @@ jobs:
               def redirect_request(self,*a,**kw): return None
           op=urllib.request.build_opener(NoRedirect())
           def request(url,method='GET',body=None,headers=None):
-              with op.open(urllib.request.Request(url,data=body,headers=headers or {},method=method),timeout=20) as r:
+              with op.open(urllib.request.Request(url,data=body,headers=headers or {},method=method),timeout=8) as r:
                   raw=r.read(1048577)
               if len(raw)>1048576: raise ValueError('response size')
               return json.loads(raw)
@@ -212,49 +212,122 @@ jobs:
               d=request('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/'+NAME+suffix,method,body,h)
               if d.get('success') is not True or d.get('errors'): raise ValueError('Cloudflare rejected')
               return d.get('result')
+          IDS=('json-shape','json-flatten','text-stats')
+          SAMPLES={p:({'text':'Hello We\n안녕하세요'} if p=='text-stats' else {'data':{'name':'We','items':[1,True]}}) for p in IDS}
+          RESULTS={
+           'json-shape':{'entries':[{'pointer':'','type':'object'},{'pointer':'/name','type':'string'},{'pointer':'/items','type':'array'},{'pointer':'/items/0','type':'number'},{'pointer':'/items/1','type':'boolean'}],'format':'RFC 6901 JSON Pointer'},
+           'json-flatten':{'entries':[{'pointer':'/name','value':'We'},{'pointer':'/items/0','value':1},{'pointer':'/items/1','value':True}],'format':'RFC 6901 JSON Pointer'},
+           'text-stats':{'codePoints':14,'whitespaceTokens':3,'lines':2,'method':'Unicode code points; whitespace-delimited tokens, not linguistic words'}}
+          # All three functions are the same previously approved transform. Keep the old /preview URL stable.
+          CATALOG_WORKER="""import {transform} from './product.mjs';
+          const ids=['json-shape','json-flatten','text-stats'];
+          const sample=id=>id==='text-stats'?{text:'Hello We\\n안녕하세요'}:{data:{name:'We',items:[1,true]}};
+          const meta={previewOnly:true,paymentsEnabled:false,revision:'__REVISION__'};
+          export default {async fetch(request){
+           const path=new URL(request.url).pathname;
+           const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
+           if(request.method!=='GET')return reply({error:'method_not_allowed'},405);
+           if(path==='/health')return reply({ok:true,productId:'json-shape',products:ids,...meta});
+           if(path==='/catalog')return reply({products:ids.map(id=>({id,path:'/preview/'+id})),...meta});
+           const id=path==='/preview'?'json-shape':path.startsWith('/preview/')?path.slice(9):'';
+           if(!ids.includes(id))return reply({error:'not_found'},404);
+           const input=sample(id);return reply({productId:id,input,result:transform(id,input),...meta});
+          }};
+          """
+          def build_catalog(product,legacy_worker):
+              if not 0<len(product)<65536 or not 0<len(legacy_worker)<16384: raise ValueError('file size')
+              pattern=rb'export const productId="(json-shape|json-flatten|text-stats)";'
+              match=re.search(pattern,product)
+              if not match or len(re.findall(pattern,product))!=1: raise ValueError('product id')
+              # Canonicalize the selected template so identical catalogs have identical revisions.
+              canonical=re.sub(pattern,b'export const productId="json-shape";',product)
+              legacy_revs={p:hashlib.sha256(re.sub(pattern,('export const productId="'+p+'";').encode(),product)+b'\0'+legacy_worker).hexdigest() for p in IDS}
+              template=CATALOG_WORKER.encode(); rev=hashlib.sha256(canonical+b'\0'+template).hexdigest()
+              worker=template.replace(b'__REVISION__',rev.encode())
+              return canonical,worker,rev,legacy_revs
+
           def package(product,worker):
-              if not 0<len(product)<65536 or not 0<len(worker)<16384: raise ValueError('file size')
-              match=re.search(rb'export const productId="(json-shape|json-flatten|text-stats)";',product)
-              if not match: raise ValueError('product id')
-              if worker.count(b'previewOnly:true,paymentsEnabled:false')!=2: raise ValueError('preview format')
-              rev=hashlib.sha256(product+b'\0'+worker).hexdigest()
-              worker=worker.replace(b'previewOnly:true,paymentsEnabled:false',b'previewOnly:true,paymentsEnabled:false,revision:"'+rev.encode()+b'"')
               boundary='we-'+uuid.uuid4().hex
               parts=[]
               for name,filename,typ,data in [('metadata',None,'application/json',json.dumps({'main_module':'worker.mjs','compatibility_date':'2026-12-07','bindings':[]}).encode()),('worker.mjs','worker.mjs','application/javascript+module',worker),('product.mjs','product.mjs','application/javascript+module',product)]:
                   disposition=f'Content-Disposition: form-data; name="{name}"'+(f'; filename="{filename}"' if filename else '')
                   parts.append(('--'+boundary+'\r\n'+disposition+'\r\nContent-Type: '+typ+'\r\n\r\n').encode()+data+b'\r\n')
-              return match.group(1).decode(),rev,b''.join(parts)+('--'+boundary+'--\r\n').encode(),'multipart/form-data; boundary='+boundary
-          
-          def healthy(d,p,rev):
-              return isinstance(d,dict) and d.get('ok') is True and d.get('productId')==p and d.get('previewOnly') is True and d.get('paymentsEnabled') is False and d.get('revision')==rev
-          
+              return b''.join(parts)+('--'+boundary+'--\r\n').encode(),'multipart/form-data; boundary='+boundary
+
+          def meta(d,rev):
+              return isinstance(d,dict) and d.get('previewOnly') is True and d.get('paymentsEnabled') is False and d.get('revision')==rev
+
+          def healthy(d,rev):
+              return meta(d,rev) and d.get('ok') is True and d.get('productId')=='json-shape' and d.get('products')==list(IDS)
+
+          def preview_ok(d,p,rev):
+              return meta(d,rev) and d.get('productId')==p and d.get('input')==SAMPLES[p] and d.get('result')==RESULTS[p]
+
+          def catalog_ok(d,rev):
+              return meta(d,rev) and d.get('products')==[{'id':p,'path':'/preview/'+p} for p in IDS]
+
+          def public(path):
+              # No credential forwarded. Cache bypass; verification only, no payment or customer input.
+              return request(ORIGIN+path+'?verify='+uuid.uuid4().hex,headers={'Accept':'application/json','Cache-Control':'no-cache','User-Agent':'We-Publisher-Verify'})
+
+          def verify_all(get,rev):
+              return (healthy(get('/health'),rev) and catalog_ok(get('/catalog'),rev)
+                  and preview_ok(get('/preview'),'json-shape',rev)
+                  and all(preview_ok(get('/preview/'+p),p,rev) for p in IDS))
+
+          def poll(check,delays=(0,5,10,15,20,30)):
+              import time
+              for delay in delays:
+                  if delay: time.sleep(delay)
+                  try:
+                      if check(): return True
+                  except (urllib.error.URLError,ValueError,TimeoutError): pass
+              return False
+
+          def local_check(product,worker,rev):
+              import subprocess,tempfile
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=Path(tmp)
+                  (root/'product.mjs').write_bytes(product); (root/'worker.mjs').write_bytes(worker)
+                  js="""import worker from './worker.mjs';
+          import assert from 'node:assert/strict';
+          const paths=['/health','/catalog','/preview','/preview/json-shape','/preview/json-flatten','/preview/text-stats'];
+          const out={};for(const p of paths){const r=await worker.fetch(new Request('https://preview.invalid'+p));assert.equal(r.status,200);out[p]=await r.json();}
+          assert.equal((await worker.fetch(new Request('https://preview.invalid/preview',{method:'POST'}))).status,405);
+          assert.equal((await worker.fetch(new Request('https://preview.invalid/v1/json-shape'))).status,404);
+          assert.equal((await worker.fetch(new Request('https://preview.invalid/preview/unknown'))).status,404);
+          console.log(JSON.stringify(out));"""
+                  (root/'test.mjs').write_text(js,encoding='utf8')
+                  out=json.loads(subprocess.check_output(['node',str(root/'test.mjs')],env={'PATH':os.environ['PATH']},timeout=20))
+                  if not verify_all(out.__getitem__,rev): raise ValueError('catalog local verification failed')
+
           def deploy():
               if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               a=os.environ.get('CF_ACCOUNT_ID',''); t=os.environ.get('CF_PREVIEW_TOKEN','')
-              p,rev,body,typ=package((OUT/'product.mjs').read_bytes(),(OUT/'worker.mjs').read_bytes())
-              # Verify the pre-created isolated Worker has no resource bindings and its public route is enabled.
+              product,worker,rev,legacy_revs=build_catalog((OUT/'product.mjs').read_bytes(),(OUT/'worker.mjs').read_bytes())
+              local_check(product,worker,rev)
               settings=cf(a,t,'/settings')
               if not isinstance(settings,dict) or settings.get('bindings')!=[]: raise ValueError('worker bindings not empty or unknown')
               sub=cf(a,t,'/subdomain')
               if not isinstance(sub,dict) or sub.get('enabled') is not True: raise ValueError('workers.dev disabled')
-              try: current=request(ORIGIN+'/health')
-              except (urllib.error.URLError,ValueError,TimeoutError): current=None
-              if healthy(current,p,rev):
-                  return '이미 동일 버전 공개 확인 / 중복 배포 생략: '+ORIGIN+'/preview'
+              current={}
+              def read_current():
+                  current['value']=public('/health'); return isinstance(current['value'],dict)
+              if not poll(read_current,(0,5,10)): raise ValueError('public preflight unavailable no upload')
+              h=current['value']
+              if healthy(h,rev):
+                  if not poll(lambda:verify_all(public,rev)): raise ValueError('same revision verification pending no upload')
+                  return '동일 카탈로그 검증 완료 / 중복 배포 생략: '+ORIGIN+'/catalog'
+              # Only upgrade an exact known v0.2 preview. Unknown or paid code is never overwritten.
+              p=h.get('productId')
+              if p not in legacy_revs or not meta(h,legacy_revs[p]) or h.get('ok') is not True or 'products' in h:
+                  raise ValueError('unknown deployed revision no upload')
+              if not poll(lambda:preview_ok(public('/preview'),p,legacy_revs[p]),(0,5,10)): raise ValueError('legacy preview not verified no upload')
+              body,typ=package(product,worker)
               cf(a,t,'','PUT',body,typ)
-              # A successful upload is not itself a successful public health check. Do not redeploy on uncertainty.
-              import time
-              for _ in range(3):
-                  try:
-                      h=request(ORIGIN+'/health'); d=request(ORIGIN+'/preview')
-                      expected=json.loads((OUT/'sample.json').read_text())
-                      if healthy(h,p,rev) and isinstance(d,dict) and d.get('productId')==p and d.get('revision')==rev and d.get('paymentsEnabled') is False and d.get('previewOnly') is True and d.get('input')==expected['input'] and d.get('result')==expected['output']:
-                          return '공개 미리보기 배포 및 응답 확인: '+ORIGIN+'/preview'
-                  except (urllib.error.URLError,ValueError,TimeoutError): pass
-                  time.sleep(3)
-              raise ValueError('upload accepted but public verification pending')
-          
+              if not poll(lambda:verify_all(public,rev)): raise ValueError('upload accepted public verification pending no retry')
+              return '공개 카탈로그 배포 및 응답 확인 / 3개 고정 샘플: '+ORIGIN+'/catalog'
+
           if __name__=='__main__':
               f=Path('publisher-report.txt')
               try:
@@ -286,7 +359,8 @@ jobs:
               r=call('getChat',{'chat_id':c})
               if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=c: raise ValueError('private chat')
               f=Path('publisher-report.txt')
-              msg=f.read_text(encoding='utf8') if f.exists() else 'We Auto Publisher v0.2 | 검증 미완료'
+              msg=f.read_text(encoding='utf8') if f.exists() else 'We Auto Publisher v0.3 | 검증 미완료'
+              if '[무료 미리보기]' not in msg: msg+='\n[무료 미리보기] 배포 실행 조건 미충족 또는 검증 실패 / 배포 안 함'
               msg+='\nGitHub 작업 상태: '+os.environ['JOB_STATUS']
               if call('sendMessage',{'chat_id':c,'text':msg[:3000],'link_preview_options':{'is_disabled':True}}).get('ok') is not True: raise ValueError('Telegram rejected')
           except Exception: raise SystemExit('Telegram report failed')
