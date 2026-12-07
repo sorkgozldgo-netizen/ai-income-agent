@@ -1,0 +1,200 @@
+name: We Order v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: offline / sample: synthetic intake / inspect: read only / assign: gated Core dispatch'
+        type: choice
+        options: [demo, sample, inspect, assign]
+        default: demo
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: we-order
+  cancel-in-progress: false
+jobs:
+  order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODE: ${{ inputs.mode }}
+      ENABLED: ${{ vars.WE_ORDER_ENABLED }}
+      FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
+      GH_TOKEN: ${{ github.token }}
+      MEMORY_TOKEN: ${{ secrets.WE_MEMORY_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Synthetic order ledger and gated dispatch
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, base64, datetime as dt, urllib.request, urllib.error
+          V='We Order v0.1'
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          DEST='sorkgozldgo-netizen/we-memory'
+          CORE_SHA='6ccc49acf8d4ae0863d5184253c0e967c6e5f7a0'
+          PATH='/contents/orders.json'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          STATES={'received','reserved','accepted','rejected','unknown'}
+          GOAL='가상 주문 {id}: 관광 안내 문구 한영 번역. 원문: 체크인은 오후 3시부터 가능하며 체크아웃은 오전 11시까지입니다. 영어 번역 1개와 시간·의미 보존 검수표를 작성해 줘. 실제 고객, 매출, 결제, 전문 인력 확보를 주장하지 마.'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,headers,body=None,method='GET'):
+              req=urllib.request.Request(url,headers=headers,method=method,data=None if body is None else json.dumps(body,ensure_ascii=False).encode())
+              with opener.open(req,timeout=20) as r:
+                  raw=r.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response size')
+                  return r.status,json.loads(raw) if raw else None
+          def gh(repo,path,token,body=None,method='GET'):
+              if not token or repo not in (REPO,DEST): raise ValueError('configuration')
+              if repo==DEST and path not in ('',PATH,PATH+'?ref=main'): raise ValueError('memory path')
+              if repo==REPO and path not in ('/contents/.github/workflows/we-core.yml?ref=main','/actions/workflows/we-core.yml','/actions/workflows/we-core.yml/runs?per_page=10','/actions/workflows/we-core.yml/dispatches'): raise ValueError('source path')
+              if method!='GET' and (repo,path,method) not in ((DEST,PATH,'PUT'),(REPO,'/actions/workflows/we-core.yml/dispatches','POST')): raise ValueError('write path')
+              return request('https://api.github.com/repos/'+repo+path,{'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'We-Order','Content-Type':'application/json'},body,method)
+          def private(token):
+              code,r=gh(DEST,'',token)
+              if code!=200 or r.get('full_name','').lower()!=DEST or r.get('private') is not True or r.get('visibility')!='private' or r.get('default_branch')!='main': raise ValueError('private destination required')
+          def empty(): return {'schema':1,'orders':[]}
+          def order_id(day): return 'WE-TEST-'+day.replace('-','')
+          def new(day): return {'id':order_id(day),'date':day,'service':'translation_sample','quote_usd_cents':300,'state':'received','dispatch_run_id':None}
+          def validate(d):
+              if not isinstance(d,dict) or set(d)!={'schema','orders'} or type(d['schema']) is not int or d['schema']!=1 or not isinstance(d['orders'],list) or len(d['orders'])>100: raise ValueError('schema')
+              seen=set()
+              for r in d['orders']:
+                  if not isinstance(r,dict) or set(r)!=set(new('2026-12-07')): raise ValueError('row schema')
+                  day=r['date']
+                  if not isinstance(day,str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',day): raise ValueError('date')
+                  dt.date.fromisoformat(day)
+                  if r['id']!=order_id(day) or r['id'] in seen or r['service']!='translation_sample' or type(r['quote_usd_cents']) is not int or r['quote_usd_cents']!=300 or r['state'] not in STATES: raise ValueError('row value')
+                  seen.add(r['id'])
+                  rid=r['dispatch_run_id']
+                  if (r['state']=='received' and rid is not None) or (r['state']!='received' and (type(rid) is not int or rid<1)): raise ValueError('dispatch identity')
+              return d
+          def load(token):
+              private(token)
+              try: code,r=gh(DEST,PATH+'?ref=main',token)
+              except urllib.error.HTTPError as e:
+                  if e.code==404: return empty(),None
+                  raise
+              if code!=200 or r.get('type')!='file' or r.get('encoding')!='base64' or not re.fullmatch(r'[0-9a-f]{40}',str(r.get('sha',''))): raise ValueError('file metadata')
+              return validate(json.loads(base64.b64decode(r['content']))),r['sha']
+          def save(d,sha,token):
+              validate(d); private(token)
+              body={'message':'Update We synthetic order metadata','branch':'main','content':base64.b64encode(json.dumps(d,ensure_ascii=False,indent=2).encode()).decode()}
+              if sha: body['sha']=sha
+              code,r=gh(DEST,PATH,token,body,'PUT')
+              if code not in (200,201) or not re.fullmatch(r'[0-9a-f]{40}',str(r.get('content',{}).get('sha',''))): raise ValueError('save unconfirmed')
+              return r['content']['sha']
+          def find(d,day): return next((r for r in d['orders'] if r['id']==order_id(day)),None)
+          def receive(d,day):
+              validate(d)
+              if find(d,day): return d,False
+              if len(d['orders'])>=100: raise ValueError('ledger full; manual review required')
+              return validate({'schema':1,'orders':d['orders']+[new(day)]}),True
+          def transition(d,day,state,run_id):
+              old=find(d,day)
+              if not old or (old['state'],state) not in {('received','reserved'),('reserved','accepted'),('reserved','rejected'),('reserved','unknown')}: raise ValueError('transition')
+              if old['state']=='reserved' and old['dispatch_run_id']!=run_id: raise ValueError('reservation identity')
+              return validate({'schema':1,'orders':[dict(r,state=state,dispatch_run_id=run_id) if r['id']==old['id'] else r for r in d['orders']]})
+          def core_check(token):
+              _,m=gh(REPO,'/contents/.github/workflows/we-core.yml?ref=main',token)
+              if m.get('type')!='file' or m.get('sha')!=CORE_SHA: return 'Core 코드 변경: 재검토 필요'
+              _,w=gh(REPO,'/actions/workflows/we-core.yml',token)
+              if w.get('state')!='active': return 'Core 비활성'
+              _,runs=gh(REPO,'/actions/workflows/we-core.yml/runs?per_page=10',token)
+              if not isinstance(runs.get('workflow_runs'),list): raise ValueError('run schema')
+              if any(r.get('status')!='completed' for r in runs['workflow_runs']): return 'Core 실행 중 또는 대기 중'
+              return None
+          def assign(d,sha,day,run_id,mem,token):
+              if not find(d,day) or find(d,day)['state']!='received': return '배정 보류: 신규 접수 주문 없음 또는 이미 예약됨'
+              why=core_check(token)
+              if why: return '배정 보류: '+why
+              reserved=transition(d,day,'reserved',run_id)
+              newsha=save(reserved,sha,mem)
+              # A durable reservation prevents repeat dispatch after crashes or ambiguous replies.
+              state='unknown'
+              try:
+                  code,_=gh(REPO,'/actions/workflows/we-core.yml/dispatches',token,{'ref':'main','inputs':{'goal':GOAL.format(id=order_id(day)),'mode':'live'}},'POST')
+                  if code in (200,201,204): state='accepted'
+              except urllib.error.HTTPError as e:
+                  if e.code in (400,401,403,404,422): state='rejected'
+              except Exception: pass
+              result={'accepted':'배정 요청 접수 / 업무 완료 미확인','rejected':'배정 요청 거절 / 재시도 없음','unknown':'배정 결과 불명확 / 실행 기록 확인 / 재시도 없음'}[state]
+              try: save(transition(reserved,day,state,run_id),newsha,mem)
+              except Exception: result+=' / 상태 저장 미확인 (선예약 유지)'
+              return result
+          def notify(s):
+              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              code,r=request('https://api.telegram.org/bot'+token+'/getChat',{'Content-Type':'application/json'},{'chat_id':chat},'POST')
+              if code!=200 or r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=chat: raise ValueError('private chat required')
+              code,r=request('https://api.telegram.org/bot'+token+'/sendMessage',{'Content-Type':'application/json'},{'chat_id':chat,'text':s,'link_preview_options':{'is_disabled':True}},'POST')
+              if code!=200 or r.get('ok') is not True: raise ValueError('telegram failed')
+          def selftest():
+              day='2026-12-07'; d,created=receive(empty(),day)
+              assert created and not receive(d,day)[1] and find(d,day)['state']=='received'
+              assert len(receive(d,'2026-12-08')[0]['orders'])==2
+              for bad in (dict(d,secret='x'),{'schema':1,'orders':[dict(new(day),customer='x')]},{'schema':1,'orders':[new(day),new(day)]}):
+                  try: validate(bad)
+                  except ValueError: continue
+                  raise AssertionError('invalid row accepted')
+              global gh,save,core_check
+              originals=gh,save,core_check; events=[]
+              try:
+                  gh=lambda *a,**k:(200,{'full_name':DEST,'private':False,'visibility':'public','default_branch':'main'})
+                  try: private('dummy')
+                  except ValueError: pass
+                  else: raise AssertionError('public repo accepted')
+                  core_check=lambda token:None
+                  def fake_save(data,sha,token): events.append(('save',find(data,day)['state'])); return 'a'*40
+                  save=fake_save
+                  gh=lambda *a,**k:(events.append(('dispatch',a[3]['inputs']['mode'])) or (204,None))
+                  assert '접수' in assign(d,None,day,1,'mem','gh') and events==[('save','reserved'),('dispatch','live'),('save','accepted')]
+                  events.clear()
+                  assert '보류' in assign(transition(d,day,'reserved',1),None,day,1,'mem','gh') and not events
+                  def timeout(*a,**k): events.append(('dispatch','timeout')); raise TimeoutError()
+                  gh=timeout
+                  assert '불명확' in assign(d,None,day,1,'mem','gh') and events==[('save','reserved'),('dispatch','timeout'),('save','unknown')]
+                  events.clear(); core_check=lambda token:'Core 코드 변경'
+                  assert '보류' in assign(d,None,day,1,'mem','gh') and not events
+              finally: gh,save,core_check=originals
+              print('Offline tests passed: intake, duplicate prevention, schema, private guard, reserve-before-dispatch, ambiguous response, changed Core block')
+          def main():
+              selftest()
+              mode=os.getenv('MODE','demo')
+              if mode=='demo': notify(V+' | 모의 검사 통과. 실제 저장·배정·AI 호출 없음.'); return
+              if mode not in ('sample','inspect','assign'): raise ValueError('mode')
+              if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
+              day=dt.datetime.now(KST).date().isoformat(); mem=os.getenv('MEMORY_TOKEN',''); token=os.environ['GH_TOKEN']
+              d,sha=load(mem); lines=[V+' | 가상 주문 관리',day+' KST']
+              if mode=='sample':
+                  updated,created=receive(d,day)
+                  if created: save(updated,sha,mem); d=updated
+                  lines.append('접수 저장 확인' if created else '오늘의 기존 가상 주문 유지 (중복 없음)')
+              elif mode=='assign':
+                  if os.getenv('ENABLED')!='true' or os.getenv('FREE_AI')!='true': lines.append('자동 배정 차단: 설정 미충족')
+                  else:
+                      lines.append(assign(d,sha,day,int(os.environ['GITHUB_RUN_ID']),mem,token))
+                      d,_=load(mem)
+              else: lines.append('조회 전용 / 저장 및 배정 없음')
+              r=find(d,day)
+              lines.append('누적 가상 주문 '+str(len(d['orders']))+'건')
+              if r: lines.extend(['주문번호: '+r['id'],'서비스: 관광 안내 한영 번역 샘플','가상 견적: $3.00 (청구 아님)','상태: '+r['state']])
+              else: lines.append('오늘 접수 기록 없음')
+              why=core_check(token)
+              lines.append('Core 연결 검사: '+(why or '검토된 코드 / 활성 / 최근 실행 중 없음'))
+              lines.append('실제 고객·결제·송금·매출·외부 납품 없음. Order AI 호출 0회. assign 시 Core 최대 5회 AI 호출 시도; 무료 설정은 비용 보장 아님. 배정 접수와 업무 완료는 별개.')
+              notify('\n'.join(lines))
+          if __name__=='__main__':
+              import sys
+              if '--offline-test' in sys.argv: selftest()
+              else:
+                  try: main()
+                  except Exception as e:
+                      why='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                      try: notify(V+' | 중단: '+why+' / 자동 재시도 없음')
+                      except Exception: pass
+                      raise SystemExit('Order stopped: '+why)
+          PYCODE
