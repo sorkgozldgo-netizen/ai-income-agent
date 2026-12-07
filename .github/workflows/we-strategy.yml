@@ -1,0 +1,201 @@
+name: We Strategy v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'demo: tests / inspect: select only / assign: gated internal dispatch'
+        type: choice
+        options: [demo, inspect, assign]
+        default: demo
+  schedule:
+    - cron: '33 1 * * *'
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: we-strategy
+  cancel-in-progress: false
+jobs:
+  strategy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      MODE: ${{ github.event_name == 'schedule' && (vars.WE_STRATEGY_ENABLED == 'true' && 'assign' || 'inspect') || inputs.mode || 'demo' }}
+      ENABLED: ${{ vars.WE_STRATEGY_ENABLED }}
+      FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
+      GH_TOKEN: ${{ github.token }}
+      MEMORY_TOKEN: ${{ secrets.WE_MEMORY_TOKEN }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Select bounded internal work
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, base64, datetime as dt, urllib.request, urllib.error
+          V='We Strategy v0.1'
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          DEST='sorkgozldgo-netizen/we-memory'
+          CORE='7f935e097846377451c8855752072e5f7146cbab'
+          PATH='/contents/strategy.json'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          # Only predetermined internal drafting tasks; no task content from external sources.
+          CAT={
+           'offer_check':('서비스 약속 검증', 'We AI Studio의 현재 제공 가능한 AI 보조 한영 번역, 글 교정, 데이터 정리 서비스를 대상으로 납품 전 점검표를 작성해 줘. 실제 원어민 감수자, 외부 실행, 매출, 인증을 확보했다고 주장하지 마. 미확인 역량은 제안 또는 한계로 구분해.'),
+           'intake':('고객 요청 접수 양식','한영 번역 및 교정 서비스를 위한 고객 요청 접수 양식과 필수 자료 확인 체크리스트를 작성해 줘. 개인정보나 인증정보는 요구하지 말고 실제 고객 연락은 하지 마.'),
+           'delivery':('납품 전 검수표','번역 및 글 교정 서비스의 내부 납품 점검표를 작성해 줘. 원문 의미, 수치, 누락, 자연스러움, 형식, 고객 요구 충족 여부를 검사하는 절차를 설계해. 실제 납품이나 사람 감수를 했다고 주장하지 마.'),
+           'portfolio':('번역 포트폴리오','가상의 비즈니스 이메일과 마케팅 문구로 한영 번역 포트폴리오 예시를 작성하고 어색한 직역을 수정한 이유를 설명해 줘. 가상 예시임을 표시하고 실제 고객 사례나 매출을 주장하지 마.'),
+           'data_sample':('데이터 정리 샘플','가상 비개인정보 CSV 데이터 8행을 만들고 정리 전후 예시, 결측값 및 중복 처리 기준, 검수 방법을 작성해 줘. 코드 실행이나 실제 고객 작업을 했다고 주장하지 마.'),
+           'pricing':('가격 및 범위 검토','번역 3달러, 글 작성 5달러, 데이터 정리 5달러를 가정한 내부 상품 범위와 손익 시나리오를 작성해 줘. 시장 조사, 실제 주문, 비용 확인을 하지 않았음을 명시하고 검증할 항목을 정리해.'),
+           'listing':('서비스 소개 초안','AI 보조 번역, 글 작성, 데이터 정리 서비스 소개 초안 세 개를 작성해 줘. 실제 제공할 수 없는 원어민 감수, 외부 도구 실행, 검증된 매출 등의 약속은 금지. 외부 게시하지 마.'),
+           'metrics':('사업 지표 설계','We AI Studio의 실제 주문, 제출, 승인, 납품, 수익, 비용을 구분하는 내부 기록 양식과 지표 정의를 작성해 줘. 현재 수치는 미확인으로 표시하고 실제 거래나 실행을 하지 마.')}
+          STATES={'reserved','accepted','rejected','uncertain'}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def req(url,token=None,body=None,method='GET'):
+              h={'Accept':'application/json','User-Agent':'We-Strategy','Content-Type':'application/json'}
+              if token: h.update({'Authorization':'Bearer '+token,'X-GitHub-Api-Version':'2022-11-28'})
+              with opener.open(urllib.request.Request(url,headers=h,data=None if body is None else json.dumps(body,ensure_ascii=False).encode(),method=method),timeout=20) as r:
+                  b=r.read(3000001)
+                  if len(b)>3000000: raise ValueError('response size')
+                  return r.status,json.loads(b) if b else None
+          def gh(repo,path,token,body=None,method='GET'):
+              if repo not in (REPO,DEST): raise ValueError('repository')
+              return req('https://api.github.com/repos/'+repo+path,token,body,method)
+          def private(token):
+              if not token: raise ValueError('memory token missing')
+              _,r=gh(DEST,'',token)
+              if r.get('full_name','').lower()!=DEST or r.get('private') is not True or r.get('visibility')!='private' or r.get('default_branch')!='main': raise ValueError('private repository guard')
+          def validate(d):
+              if not isinstance(d,dict) or set(d)!={'schema','tasks'} or type(d['schema']) is not int or d['schema']!=1 or not isinstance(d['tasks'],list) or len(d['tasks'])>len(CAT): raise ValueError('ledger schema')
+              ids=set(); days=set()
+              for r in d['tasks']:
+                  if not isinstance(r,dict) or set(r)!={'task','day','run_id','state'} or r['task'] not in CAT or r['state'] not in STATES or type(r['run_id']) is not int or r['run_id']<=0 or not isinstance(r['day'],str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}',r['day']): raise ValueError('ledger row')
+                  dt.date.fromisoformat(r['day'])
+                  if r['task'] in ids or r['day'] in days: raise ValueError('duplicate ledger')
+                  ids.add(r['task']); days.add(r['day'])
+              return d
+          def readfile(path,token):
+              try: _,r=gh(DEST,path+'?ref=main',token)
+              except urllib.error.HTTPError as e:
+                  if e.code==404: return None,None
+                  raise
+              if r.get('type')!='file' or r.get('encoding')!='base64' or not re.fullmatch(r'[a-f0-9]{40}',str(r.get('sha',''))): raise ValueError('file metadata')
+              return json.loads(base64.b64decode(r['content'])),r['sha']
+          def load(token):
+              private(token); d,sha=readfile(PATH,token)
+              return validate(d if d is not None else {'schema':1,'tasks':[]}),sha
+          def save(d,sha,token):
+              validate(d); private(token)
+              body={'message':'Update We Strategy internal task ledger','branch':'main','content':base64.b64encode(json.dumps(d,ensure_ascii=False,indent=2).encode()).decode()}
+              if sha: body['sha']=sha
+              status,r=gh(DEST,PATH,token,body,'PUT')
+              if status not in (200,201) or not isinstance(r,dict) or not re.fullmatch(r'[a-f0-9]{40}',str(r.get('content',{}).get('sha',''))): raise ValueError('save unconfirmed')
+              return r['content']['sha']
+          def choose(d,day):
+              validate(d)
+              if any(x['day']==day for x in d['tasks']): return None,'오늘 자동 배정 예약 기록 있음'
+              if any(x['state'] in ('reserved','uncertain') for x in d['tasks']): return None,'이전 요청 결과 불명확: 원장과 Core 실행 이력 수동 확인 필요'
+              used={x['task'] for x in d['tasks']}
+              for k in CAT:
+                  if k not in used: return k,'고정 우선순위 기준'
+              return None,'준비된 내부 과제 모두 예약됨: 신규 과제 검토 필요'
+          def core_check(token):
+              _,meta=gh(REPO,'/contents/.github/workflows/we-core.yml?ref=main',token)
+              if meta.get('sha')!=CORE or meta.get('type')!='file': return 'Core 코드 변경: 재검토 필요'
+              _,w=gh(REPO,'/actions/workflows/we-core.yml',token)
+              if w.get('state')!='active': return 'Core 비활성 또는 상태 미확인'
+              _,r=gh(REPO,'/actions/workflows/we-core.yml/runs?per_page=20',token)
+              rows=r.get('workflow_runs')
+              if not isinstance(rows,list): raise ValueError('run list')
+              if any(not isinstance(x,dict) or x.get('status')!='completed' for x in rows): return 'Core 실행 또는 대기 중'
+              return None
+          def notify(s):
+              t=os.getenv('TELEGRAM_BOT_TOKEN',''); c=os.getenv('TELEGRAM_CHAT_ID','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',t) or not c.isdigit(): raise ValueError('telegram configuration')
+              _,r=req('https://api.telegram.org/bot'+t+'/sendMessage',body={'chat_id':c,'text':s[:3000]},method='POST')
+              if r.get('ok') is not True: raise ValueError('telegram failed')
+          def execute(d,sha,k,day,run_id,mem,gh_token):
+              # Persist reservation before dispatch; no retries on ambiguous responses.
+              if choose(d,day)[0]!=k: raise ValueError('selection changed')
+              if core_check(gh_token): return 'Core 사전 확인 실패 / 배정 없음'
+              row={'task':k,'day':day,'run_id':run_id,'state':'reserved'}
+              data=validate({'schema':1,'tasks':d['tasks']+[row]})
+              newsha=save(data,sha,mem)
+              state='uncertain'
+              try:
+                  if core_check(gh_token): state='rejected'
+                  else:
+                      code,_=gh(REPO,'/actions/workflows/we-core.yml/dispatches',gh_token,{'ref':'main','inputs':{'goal':CAT[k][1],'mode':'live'}},'POST')
+                      if code in (200,201,204): state='accepted'
+              except urllib.error.HTTPError as e:
+                  if 400<=e.code<500 and e.code not in (408,429): state='rejected'
+              except Exception: pass
+              row['state']=state
+              try: save(data,newsha,mem)
+              except Exception: return '결과 원장 저장 미확인 / 자동 재시도 없음 / 수동 확인 필요'
+              return {'accepted':'배정 요청 접수 / 실행 및 완료 미확인','rejected':'배정 보류 또는 거절 / 재시도 없음','uncertain':'배정 결과 불명확 / 자동 중지 / 수동 확인 필요'}[state]
+          def selftest():
+              d={'schema':1,'tasks':[]}; day='2026-12-07'; k=next(iter(CAT))
+              assert choose(d,day)[0]==k
+              a={'task':k,'day':day,'run_id':1,'state':'accepted'}
+              assert choose({'schema':1,'tasks':[a]},day)[0] is None
+              assert choose({'schema':1,'tasks':[a]},'2026-12-08')[0]!=k
+              assert choose({'schema':1,'tasks':[{**a,'state':'reserved'}]},'2026-12-08')[0] is None
+              try: validate({'schema':1,'tasks':[a,a]})
+              except ValueError: pass
+              else: raise AssertionError('duplicate')
+              global core_check,save,gh
+              old=core_check,save,gh; events=[]
+              try:
+                  core_check=lambda t:None
+                  save=lambda d,s,t:(events.append(('save',d['tasks'][-1]['state'])) or 'a'*40)
+                  gh=lambda *a,**kw:(events.append(('dispatch',a[3]['inputs']['mode'])) or (204,None))
+                  assert '접수' in execute(d,None,k,day,1,'m','g')
+                  assert events==[('save','reserved'),('dispatch','live'),('save','accepted')]
+                  events.clear()
+                  def bad(*a): raise ValueError('write failed')
+                  save=bad
+                  try: execute(d,None,k,day,1,'m','g')
+                  except ValueError: pass
+                  else: raise AssertionError('reservation failure')
+                  assert not events
+                  save=lambda d,s,t:(events.append(('save',d['tasks'][-1]['state'])) or 'a'*40)
+                  def ambiguous(*a,**kw): events.append(('dispatch','timeout')); raise TimeoutError()
+                  gh=ambiguous
+                  assert '불명확' in execute(d,None,k,day,1,'m','g') and events[-1]==('save','uncertain')
+                  gh=lambda *a,**kw:(200,{'full_name':DEST,'private':False,'visibility':'public','default_branch':'main'})
+                  try: private('m')
+                  except ValueError: pass
+                  else: raise AssertionError('public repo accepted')
+              finally: core_check,save,gh=old
+              print('Offline tests passed: selection, daily cap, duplicates, reservation before dispatch, ambiguous result, private guard')
+          def main():
+              selftest()
+              mode=os.getenv('MODE','demo')
+              if mode=='demo': notify(V+' | 모의 검사 통과\n일일 1건 제한·중복 과제 차단·선예약·불명확 응답 중지·비공개 원장 검사. 실제 배정 및 AI 호출 없음.'); return
+              if mode not in ('inspect','assign'): raise ValueError('mode')
+              if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository/ref')
+              mem=os.getenv('MEMORY_TOKEN',''); token=os.environ['GH_TOKEN']; day=dt.datetime.now(KST).date().isoformat()
+              d,sha=load(mem); k,why=choose(d,day)
+              learning,_=readfile('/contents/learning.json',mem)
+              count='미확인' if not isinstance(learning,dict) or learning.get('schema')!=1 or not isinstance(learning.get('reviews'),list) else str(len(learning['reviews']))+'건'
+              lines=[V+' | 내부 사업 과제 선정',day+' KST','검수 기억 '+count+' (개수만 조회)','전략 예약 '+str(len(d['tasks']))+'/'+str(len(CAT))+'건','선정: '+(CAT[k][0] if k else '없음'),why]
+              reason=core_check(token) if k else None
+              if reason: lines.append(reason)
+              if mode=='assign' and k and not reason and os.getenv('ENABLED')=='true' and os.getenv('FREE_AI')=='true':
+                  lines.append(execute(d,sha,k,day,int(os.environ['GITHUB_RUN_ID']),mem,token))
+              else: lines.append('자동 배정 0건 / 조회 또는 조건 미충족')
+              lines.append('고정 내부 과제만 선정. 기존 수동 작업과 의미상 중복 가능. 실제 주문·납품·결제·송금 없음. Strategy AI 호출 0회; Core 배정 시 최대 5회 시도. 무료 프로젝트 설정은 실제 요금 보장이 아님.')
+              notify('\n'.join(lines))
+          if __name__=='__main__':
+              import sys
+              if '--offline-test' in sys.argv: selftest()
+              else:
+                  try: main()
+                  except Exception as e:
+                      reason='HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__
+                      try: notify(V+' | 중단: '+reason+' / 자동 재시도 없음')
+                      except Exception: pass
+                      raise SystemExit('Strategy stopped: '+reason)
+          PYCODE
