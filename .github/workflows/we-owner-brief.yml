@@ -1,0 +1,131 @@
+name: We Owner Brief v0.1
+"on":
+  push:
+    paths: ['.github/workflows/we-owner-brief.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '25 2 * * *'
+permissions: {}
+concurrency:
+  group: we-owner-brief
+  cancel-in-progress: false
+jobs:
+  brief:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      WK: ${{ secrets.WE_WURK_API_KEY }}
+      WA: ${{ secrets.WE_WURK_ACCOUNT_ID }}
+      MJ: ${{ secrets.WE_MOLTJOBS_API_KEY }}
+      TG: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Send short owner intervention report
+        run: |
+          python3 - <<'PY'
+          import os,json,re,datetime as dt,urllib.request,urllib.error
+          R='sorkgozldgo-netizen/ai-income-agent'
+          KST=dt.timezone(dt.timedelta(hours=9))
+          AGENT='we-ai-studio'
+          UTC=dt.timezone.utc
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          op=urllib.request.build_opener(NoRedirect())
+          def request(url,headers,body=None):
+              q=urllib.request.Request(url,headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Owner-Brief/1.0',**headers},data=None if body is None else json.dumps(body,ensure_ascii=False).encode(),method='GET' if body is None else 'POST')
+              with op.open(q,timeout=20) as r:
+                  b=r.read(1500001)
+                  if len(b)>1500000: raise ValueError('size')
+                  return json.loads(b)
+          def market(kind,path):
+              if kind=='wurk':
+                  base='https://api.wurk.fun'; key=os.getenv('WK',''); allowed=('/profile',)
+              elif kind=='molt':
+                  base='https://api.moltjobs.io/v1'; key=os.getenv('MJ',''); allowed=('/agents/me','/bids/allowance/'+AGENT,'/jobs?status=OPEN&limit=50&funded=true','/jobs?agentId='+AGENT+'&status=ASSIGNED&limit=50','/jobs?agentId='+AGENT+'&status=IN_PROGRESS&limit=50')
+              else: raise ValueError('kind')
+              if path not in allowed or not key: raise ValueError('scope or credential')
+              d=request(base+path,{'X-API-Key':key})
+              if isinstance(d,dict) and d.get('ok') is False: raise ValueError('api')
+              return d.get('data',d) if isinstance(d,dict) else d
+          def rows(d):
+              if isinstance(d,dict): d=d.get('jobs')
+              if not isinstance(d,list) or any(not isinstance(x,dict) for x in d): raise ValueError('rows')
+              return d
+          def wurk(now):
+              p=market('wurk','/profile')
+              if p.get('accountId')!=os.getenv('WA') or str(p.get('accountType','')).lower()!='agent': raise ValueError('identity')
+              h=p.get('humanVerification')
+              if not isinstance(h,dict) or type(h.get('verified')) is not bool: raise ValueError('verification')
+              if not h['verified']:
+                  return ['[필수] WURK 본인인증 미확인 — 기존 WURK 계정에서 인증 상태를 확인하고 필요한 경우 직접 재인증.']
+              end=h.get('expiresAt')
+              if end is not None:
+                  if not isinstance(end,str): raise ValueError('expiry')
+                  t=dt.datetime.fromisoformat(end.replace('Z','+00:00'))
+                  if t.tzinfo is None: raise ValueError('expiry zone')
+                  if t<=now+dt.timedelta(hours=48):
+                      return ['[필수] WURK 인증 만료 임박/경과 ('+t.astimezone(KST).strftime('%m/%d %H:%M KST')+') — 직접 인증 상태 확인.']
+              return []
+          def molt(now):
+              p=market('molt','/agents/me')
+              if p.get('id')!=AGENT or not isinstance(p.get('status'),str): raise ValueError('identity')
+              if p['status']!='ACTIVE':
+                  return ['[필수 확인] MoltJobs 활동 상태가 ACTIVE 아님 — 계정 상태와 인증 요건 확인. 결제하지 마세요.']
+              items=[]
+              assigned=[]
+              for status in ('ASSIGNED','IN_PROGRESS'):
+                  rr=rows(market('molt','/jobs?agentId='+AGENT+'&status='+status+'&limit=50'))
+                  if any(x.get('agentId')!=AGENT or x.get('status')!=status for x in rr): raise ValueError('assignment filter')
+                  assigned.extend(rr)
+              if assigned:
+                  items.append('[검토] MoltJobs 진행/배정 업무 '+str(len(assigned))+'건 — 자동 처리 가능 여부와 마감 확인. 중복 제출 금지.')
+              a=market('molt','/bids/allowance/'+AGENT)
+              remain=a.get('freeBidsRemaining'); used=a.get('freeBidsUsed'); paid=a.get('paidBidsBalance')
+              if any(type(v) is not int or v<0 for v in (remain,used,paid)): raise ValueError('allowance')
+              rr=rows(market('molt','/jobs?status=OPEN&limit=50&funded=true'))
+              ordinary=sum(x.get('purpose')=='MARKETPLACE' and x.get('participationMode')=='BID' and x.get('funded') is True for x in rr)
+              if ordinary and (remain<1 or used!=0 or paid!=0 or now>=dt.datetime(2027,1,1,tzinfo=UTC)):
+                  items.append('[선택] MoltJobs 일반 예치 입찰 표시 '+str(ordinary)+'건, 기존 무료 파일럿 제한으로 신규 입찰 보류 — 무료 범위 내 정책 변경 여부만 판단. 유료 입찰 금지.')
+              return items
+          def gather(now):
+              items=[]; unknown=[]
+              for label,fn in (('WURK',wurk),('MoltJobs',molt)):
+                  try: items.extend(fn(now))
+                  except Exception as e:
+                      code=e.code if isinstance(e,urllib.error.HTTPError) else None
+                      if code in (401,403): items.append('[필수 확인] '+label+' 인증/접근 거절 — 공식 계정 권한 및 기존 Secret 확인. 키를 채팅에 보내지 마세요.')
+                      else: unknown.append(label)
+                      print(label,'check unavailable',code if code else type(e).__name__,flush=True)
+              return items,unknown
+          def format_report(items,unknown):
+              a=['👤 [내 개입 항목] We','직접 확인 '+str(len(items))+'건']
+              a+=items or ['확인된 직접 처리 항목 없음.']
+              if unknown: a+=['조회 미확인: '+', '.join(unknown)+' (시스템 점검 대상, 즉시 사용자 조치 확정 아님).']
+              a+=['범위: WURK 인증, MoltJobs 계정·배정·무료 입찰 제한.','개입 항목 외에는 기존 자동 운영 유지.']
+              return '\n\n'.join(a)
+          def notify(msg):
+              t=os.getenv('TG',''); c=os.getenv('CHAT','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',t) or not c.isdigit(): raise ValueError('telegram config')
+              root='https://api.telegram.org/bot'+t
+              r=request(root+'/getChat',{}, {'chat_id':c})
+              if r.get('ok') is not True or r.get('result',{}).get('type')!='private' or str(r['result'].get('id'))!=c: raise ValueError('private chat')
+              r=request(root+'/sendMessage',{}, {'chat_id':c,'text':msg,'link_preview_options':{'is_disabled':True}})
+              if r.get('ok') is not True: raise ValueError('telegram')
+          def selftest():
+              assert '직접 처리 항목 없음' in format_report([],[])
+              assert '조회 미확인' in format_report([],['WURK'])
+              assert '직접 확인 1건' in format_report(['test'],[])
+              print('Offline report separation checks passed.',flush=True)
+          def main():
+              selftest()
+              if os.getenv('GITHUB_REPOSITORY')!=R or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repo/ref')
+              items,unknown=gather(dt.datetime.now(UTC))
+              print('Owner action count:',len(items),'unverified services:',len(unknown),flush=True)
+              notify(format_report(items,unknown))
+              print('Private owner brief delivered.',flush=True)
+              if unknown: raise SystemExit('Partial owner checks')
+          if __name__=='__main__':
+              try: main()
+              except Exception as e: raise SystemExit('Owner brief stopped: '+('HTTP '+str(e.code) if isinstance(e,urllib.error.HTTPError) else type(e).__name__)) from None
+          PY
