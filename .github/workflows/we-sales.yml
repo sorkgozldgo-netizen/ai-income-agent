@@ -1,0 +1,142 @@
+name: We Sales v0.1
+"on":
+  push:
+    paths: ['.github/workflows/we-sales.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [demo, live]
+        default: live
+  schedule:
+    - cron: '57 1 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: we-sales
+  cancel-in-progress: false
+jobs:
+  sales:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' && vars.WE_SALES_ENABLED != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ github.event_name == 'push' && 'demo' || github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      GH_TOKEN: ${{ github.token }}
+      TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Read only public demand and discovery signals
+        run: |
+          python3 - <<'PYCODE'
+          import os,json,re,datetime as dt,urllib.request,urllib.error,urllib.parse
+          from decimal import Decimal,InvalidOperation
+          from concurrent.futures import ThreadPoolExecutor
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          HOST='ai-income-seller.slrkgozldgo.workers.dev'
+          ORIGIN='https://'+HOST
+          API='https://x402-list.com/api/v1/services'
+          QUERIES=('JSON formatter','JSON flatten','CSV to JSON','text processing','technical analysis','market data','web search')
+          KST=dt.timezone(dt.timedelta(hours=9))
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(url,headers=None):
+              req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'We-Sales/0.1',**(headers or {})})
+              with opener.open(req,timeout=15) as r:
+                  b=r.read(2000001)
+                  if len(b)>2000000: raise ValueError('limit')
+                  return json.loads(b)
+          def positive(x):
+              if isinstance(x,bool): return False
+              try:
+                  n=Decimal(str(x)); return n.is_finite() and n>0
+              except (ValueError,TypeError,InvalidOperation): return False
+          def qualify(row):
+              if not isinstance(row,dict) or row.get('status')!='online' or row.get('payment_ready') is not True: return False
+              slug=row.get('slug')
+              if not isinstance(slug,str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,119}',slug): return False
+              host=urllib.parse.urlsplit(str(row.get('base_url',''))).hostname
+              if not host or host==HOST: return False
+              a=row.get('assessment')
+              if not isinstance(a,dict): return False
+              t=a.get('traction')
+              if not isinstance(t,dict) or t.get('status')!='measured' or t.get('shared_payout') is not False or not positive(t.get('volume_usd_30d')): return False
+              b=t.get('unique_buyers_30d'); share=t.get('top_buyer_share_30d')
+              if type(b) is not int or b<5 or type(share) not in (float,int) or not 0<=share<0.5: return False
+              try:
+                  stamp=dt.datetime.fromisoformat(a['updated_at'].replace('Z','+00:00'))
+                  if not dt.timedelta(0)<=dt.datetime.now(dt.timezone.utc)-stamp<=dt.timedelta(days=7): return False
+              except (KeyError,TypeError,ValueError): return False
+              return True
+          def survey(q):
+              try:
+                  d=get(API+'?'+urllib.parse.urlencode({'q':q,'network':'BSE','status':'online','per_page':25,'page':1}))
+                  rows=d.get('data'); meta=d.get('meta')
+                  if not isinstance(rows,list) or len(rows)>25 or not isinstance(meta,dict) or type(meta.get('total')) is not int or meta['total']<len(rows): raise ValueError('schema')
+                  unique={x['slug']:x for x in rows if qualify(x)}
+                  top=sorted(unique.values(),key=lambda x:x['assessment']['traction']['unique_buyers_30d'],reverse=True)[:2]
+                  lines=[f'{q}: 표본 {len(rows)}/{meta["total"]} / 분산 구매 지표 충족 {len(unique)}']
+                  for x in top:
+                      t=x['assessment']['traction']
+                      lines.append(f'  {x["slug"]}: 30일 구매 지갑 {t["unique_buyers_30d"]} / 관측 정산 USD {Decimal(str(t["volume_usd_30d"])):.2f}')
+                  return lines,len(unique)
+              except urllib.error.HTTPError as e: return [q+': 조회 실패 HTTP '+str(e.code)+' / 미확인'],None
+              except Exception: return [q+': 조회 실패 / 미확인'],None
+          def discovery():
+              try:
+                  d=get(ORIGIN+'/.well-known/x402')
+                  rows=d.get('resources') if isinstance(d,dict) else None
+                  if not isinstance(rows,list) or not rows or len(rows)>30: return 'Agent402: 공개 manifest 형식/경로 검토 필요 (미등록 단정 아님)'
+                  paths=set()
+                  for x in rows:
+                      if isinstance(x,dict): u=x.get('resource',x.get('url',x.get('path')))
+                      else: u=x
+                      if isinstance(u,dict): u=u.get('url')
+                      if not isinstance(u,str): return 'Agent402: manifest 상세 검토 필요'
+                      parsed=urllib.parse.urlsplit(urllib.parse.urljoin(ORIGIN+'/',u))
+                      if parsed.scheme!='https' or parsed.netloc!=HOST or not parsed.path.startswith('/v1/'): return 'Agent402: manifest 상세 검토 필요'
+                      paths.add(parsed.path)
+                  return f'Agent402: 동일 호스트 manifest 경로 {len(paths)}개 확인 / 결제 조건·등록 여부 별도 확인'
+              except urllib.error.HTTPError as e: return 'Agent402: manifest 조회 HTTP '+str(e.code)+' / OpenAPI·llms.txt 대체 검토'
+              except Exception: return 'Agent402: manifest 미확인 / 자동 등록 없음'
+          def traffic():
+              try:
+                  d=get('https://api.github.com/repos/'+REPO+'/traffic/views',{'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+                  a,b=d.get('count'),d.get('uniques')
+                  if type(a) is not int or type(b) is not int or not 0<=b<=a: raise ValueError('schema')
+                  return f'GitHub 14일 조회 {a} / 순 방문 {b} (고객·구매로 집계 안 함)'
+              except Exception: return 'GitHub 방문 통계 미확인 (0으로 집계 안 함)'
+          def notify(msg):
+              tok=os.environ.get('TG_TOKEN',''); chat=os.environ.get('TG_CHAT','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',tok) or not chat.isdigit(): raise ValueError('notification')
+              def send(method,data):
+                  req=urllib.request.Request('https://api.telegram.org/bot'+tok+'/'+method,data=json.dumps(data,ensure_ascii=False).encode(),headers={'Content-Type':'application/json'})
+                  with opener.open(req,timeout=15) as r: d=json.load(r)
+                  if d.get('ok') is not True: raise ValueError('telegram')
+                  return d['result']
+              c=send('getChat',{'chat_id':chat})
+              if c.get('type')!='private' or str(c.get('id'))!=chat: raise ValueError('private chat')
+              send('sendMessage',{'chat_id':chat,'text':msg[:3600],'link_preview_options':{'is_disabled':True}})
+          def selftest():
+              a={'updated_at':dt.datetime.now(dt.timezone.utc).isoformat(),'traction':{'status':'measured','shared_payout':False,'volume_usd_30d':1,'unique_buyers_30d':5,'top_buyer_share_30d':0.4}}
+              x={'slug':'sample','status':'online','payment_ready':True,'base_url':'https://example.com','assessment':a}
+              assert qualify(x)
+              for k,v in [('shared_payout',True),('unique_buyers_30d',1),('top_buyer_share_30d',0.9),('volume_usd_30d',0),('status','unmeasured')]:
+                  assert not qualify({**x,'assessment':{**a,'traction':{**a['traction'],k:v}}})
+              assert not qualify({**x,'base_url':ORIGIN}) and not qualify({**x,'assessment':None})
+          def main():
+              selftest()
+              if os.environ.get('GITHUB_REPOSITORY')!=REPO or os.environ.get('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
+              if os.environ.get('MODE')=='demo': print('Offline buyer-signal checks passed; no network calls'); return
+              if os.environ.get('MODE')!='live': raise ValueError('mode')
+              with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(survey,QUERIES))
+              lines=['We Sales v0.1 | 구매 수요 및 판매 채널 조사',dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M KST'),'[최근 30일 외부 정산 지표]']
+              for l,n in results: lines.extend(l)
+              lines+=['','자료: x402-list.com (CC BY 4.0) https://x402-list.com/api','판매자 단위 관측치이며 개별 API 구매·유기적 수요·실제 고객 보장 아님. 표본 중복 합산 금지. 구매 지갑 5개 이상, 최대 구매자 비중 50% 미만, 공유 수취 주소 제외, 최근 7일 이내 평가 기준.', '',discovery(),'Agent402: 무료 등록 후보 https://agent402.tools/sell / 약관 및 등록 상태 확인 후 별도 실행.','x402 List: workers.dev 등록비 USD 1이므로 등록 제외.',traffic(),'우리 실제 매출: Revenue Tracker에서 별도 확인. 이번 실행은 조회·개인 텔레그램 보고만 수행. 결제·송금·외부 게시·AI 호출 없음.']
+              notify('\n'.join(lines))
+              if all(n is None for l,n in results): raise SystemExit('All demand lookups unconfirmed')
+          if __name__=='__main__':
+              try: main()
+              except Exception: raise SystemExit('Sales check failed; no paid retry') from None
+          PYCODE
