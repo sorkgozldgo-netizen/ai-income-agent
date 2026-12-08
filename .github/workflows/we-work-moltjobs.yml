@@ -1,4 +1,4 @@
-name: We Work Engine - MoltJobs v1.0
+name: We Work Engine - MoltJobs v1.1
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
@@ -30,16 +30,15 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
               if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.0'}
-              if key: headers['Authorization']='Bearer '+key
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.1'}
+              if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
                   with opener.open(req,timeout=15) as r:
                       raw=r.read(1000001)
                       if len(raw)>1000000: raise ValueError('size')
                       d=json.loads(raw)
-                      if not isinstance(d,dict) or 'data' not in d: raise ValueError('envelope')
-                      return 200,d['data']
+                      return 200,d['data'] if isinstance(d,dict) and 'data' in d else d
               except urllib.error.HTTPError as e: return e.code,None
           def detail(row,key=''):
               ident=row.get('id') if isinstance(row,dict) else None
@@ -69,16 +68,22 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               key=os.getenv('MJ_KEY','')
-              if key and not re.fullmatch(r'mj_live_[A-Za-z0-9_-]{10,200}',key): raise ValueError('key format')
+              if key and (not 16<=len(key)<=512 or not re.fullmatch(r'[A-Za-z0-9_-]+',key)): raise ValueError('key format')
               print('Credential configured:',bool(key))
               if key:
                   code,a=get('/agents/me',key)
                   print('Agent identity HTTP',code)
                   if code!=200 or not isinstance(a,dict) or not isinstance(a.get('id'),str) or not ID.fullmatch(a['id']): raise ValueError('identity')
+                  if a['id']!='we-ai-studio': raise ValueError('unexpected agent identity')
+                  print('Agent handle verified:',a['id'])
+                  for k in ('status','vertical','certified','isCertified','certificationStatus'):
+                      v=a.get(k)
+                      if isinstance(v,bool) or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_ -]{1,60}',v): print(k,v)
                   code,b=get('/bids/allowance/'+a['id'],key)
                   print('Bid allowance HTTP',code)
                   if code==200 and isinstance(b,dict):
-                      for k in ('freeBidsLimit','freeBidsUsed','freeBidsRemaining','paidBidsBalance'):
+                      print('Allowance fields:',sorted(str(k) for k in b if re.fullmatch(r'[A-Za-z0-9_]{1,60}',str(k))))
+                      for k in ('freeBidsLimit','freeBidsUsed','freeBidsRemaining','paidBidsBalance','freeLimit','freeUsed','freeRemaining','remaining','monthlyFreeLimit','monthlyFreeUsed','monthlyFreeRemaining','paidBalance','freeBidsTotal'):
                           if type(b.get(k)) is int and 0<=b[k]<=1000000: print(k,b[k])
                   else: print('Free allowance unconfirmed')
               c,rows=get('/jobs?status=OPEN&limit=50',key)
