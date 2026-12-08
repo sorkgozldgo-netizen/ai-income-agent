@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.8
+name: We MoltJobs Closed Book Eval v1.9
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval with explicit output schema' }}
+      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval after output truncation' }}
       SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -84,7 +84,7 @@ jobs:
               # No answer hints, item-specific correction or extra reasoning tools.
               answer_schema={'type':'object'} if typ in ('structured','structured_task') else {'type':'string'}
               envelope={'type':'object','properties':{'answer':answer_schema},'required':['answer'],'additionalProperties':False}
-              d=request(MODEL_URL,{'x-goog-api-key':key},{'systemInstruction':{'parts':[{'text':instruction}]},'contents':[{'role':'user','parts':[{'text':json.dumps(fields,ensure_ascii=False)}]}],'generationConfig':{'responseMimeType':'application/json','responseJsonSchema':envelope,'maxOutputTokens':4096,'temperature':0.0}})
+              d=request(MODEL_URL,{'x-goog-api-key':key},{'systemInstruction':{'parts':[{'text':instruction}]},'contents':[{'role':'user','parts':[{'text':json.dumps(fields,ensure_ascii=False)}]}],'generationConfig':{'responseMimeType':'application/json','responseJsonSchema':envelope,'maxOutputTokens':8192,'temperature':0.0}})
               candidates=d.get('candidates') if isinstance(d,dict) else None
               if not isinstance(candidates,list) or not candidates or not isinstance(candidates[0],dict):
                   print('Model returned no usable candidate; stopped without guessing.',flush=True)
