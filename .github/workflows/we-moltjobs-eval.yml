@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.3
+name: We MoltJobs Closed Book Eval v1.4
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
+      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume verified existing MoltJobs eval once with corrected protocol' }}
       SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -58,6 +59,8 @@ jobs:
               if typ not in ('mcq','short','short_answer','freeform','free_form','structured','structured_task'): raise ValueError('unsupported item type')
               fields={k:item[k] for k in ('type','prompt','options','schema','answerSchema','responseSchema','outputSchema','expectedSchema','context','instructions') if k in item}
               if not isinstance(fields.get('prompt'),str) or len(json.dumps(fields,ensure_ascii=False))>40000: raise ValueError('prompt size')
+              if typ=='mcq' and isinstance(fields.get('options'),dict): fields['options']=fields['options'].get('choices')
+              if typ=='mcq' and (not isinstance(fields.get('options'),list) or not fields['options']): raise ValueError('option schema')
               return ident,typ,fields
           def validate(typ,fields,answer):
               if typ=='mcq':
@@ -83,6 +86,8 @@ jobs:
           def selftest():
               ident,typ,fields=question({'itemId':'test','type':'MCQ','prompt':'synthetic item','options':[{'id':'a','text':'synthetic'}]})
               assert ident=='test' and validate(typ,fields,'a')=='a'
+              _,t,f=question({'itemId':'test','type':'MCQ','prompt':'synthetic item','options':{'choices':[{'id':'a','text':'synthetic'}]}})
+              assert validate(t,f,'a')=='a'
               try: validate(typ,fields,'bad')
               except ValueError: pass
               else: raise AssertionError('invalid option accepted')
@@ -90,7 +95,7 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               selftest()
-              inspect=os.getenv('EVENT')!='workflow_dispatch'
+              if os.getenv('EVENT')!='workflow_dispatch' and os.getenv('ONE_TIME_RESUME')!='true': return
               sid=os.getenv('SESSION','').strip()
               if not re.fullmatch(r'eval_[A-Za-z0-9_-]{6,100}',sid): raise ValueError('session ID')
               key=os.getenv('MJ_KEY',''); gem=os.getenv('GEM_KEY','')
@@ -118,35 +123,31 @@ jobs:
               expiry=q.get('expiresAt',status.get('expiresAt'))
               if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired or expiry unknown')
               print('Agent, closed-book mode and general pack verified.',flush=True)
-              if inspect:
-                  if status.get('status')=='READY':
-                      print('Read-only status checked; no next call while READY.',flush=True); return
-                  if status.get('currentItemIndex') not in (0,1): raise ValueError('unexpected item position')
-                  item=market(root+'/next',key)
-                  def shape(x,depth=0):
-                      if depth>3: return type(x).__name__
-                      if isinstance(x,dict):
-                          return {k:(v if k in ('type','itemType','questionType','kind') and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,40}',v) else shape(v,depth+1)) for k,v in x.items() if isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}',k)}
-                      if isinstance(x,list): return [shape(x[0],depth+1)] if x else []
-                      return type(x).__name__
-                  print('Current item protocol shape only:',json.dumps(shape(item)),flush=True)
-                  print('No model call or answer submission.',flush=True); return
+              if status.get('currentItemIndex')!=0: raise ValueError('unexpected starting position')
               seen=set()
               for i in range(37):
+                  print('Fetching item:',i+1,flush=True)
                   item=market(root+'/next',key)
-                  if item is None:
+                  if item is None or isinstance(item,dict) and item.get('done') is True:
+                      current=market(root+'/status',key)
+                      if not isinstance(current,dict) or current.get('answeredItems')!=36: raise ValueError('completion unconfirmed')
                       market(root+'/finalize',key,{})
                       report=market(root+'/report',key)
                       if not isinstance(report,dict): raise ValueError('report')
                       print('Finalized. Score:',report.get('score') if type(report.get('score')) in (int,float) else 'pending','Passed:',report.get('passed') if type(report.get('passed')) is bool else 'pending',flush=True)
                       return
                   if i==36: raise ValueError('36 item cap')
-                  ident,typ,fields=question(item)
+                  try: ident,typ,fields=question(item)
+                  except (ValueError,TypeError):
+                      print('Item schema unsupported; stopped before model call.',flush=True); raise
                   if ident in seen: raise ValueError('duplicate item')
                   seen.add(ident)
+                  print('Calling existing agent model; no tools enabled.',flush=True)
                   answer,elapsed=solve(typ,fields,gem)
                   ack=market(root+'/items/'+ident+'/answer',key,{'answer':answer,'ttcMs':elapsed,'telemetry':{'toolCalls':0}})
-                  if not isinstance(ack,dict) or ack.get('accepted') is not True or ack.get('itemId',ident)!=ident: raise ValueError('answer acceptance unconfirmed')
+                  if not isinstance(ack,dict) or ack.get('accepted') is not True or ack.get('itemId',ident)!=ident:
+                      current=market(root+'/status',key)
+                      if not isinstance(current,dict) or current.get('answeredItems')!=i+1: raise ValueError('answer acceptance unconfirmed')
                   print('Accepted item count:',i+1,'/ 36',flush=True)
               raise ValueError('not finalized')
           if __name__=='__main__':
