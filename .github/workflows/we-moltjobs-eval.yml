@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.4
+name: We MoltJobs Closed Book Eval v1.5
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume verified existing MoltJobs eval once with corrected protocol' }}
+      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval from verified four accepted answers' }}
       SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -40,10 +40,15 @@ jobs:
               h={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Closed-Book-Eval/1.0',**headers}
               req=urllib.request.Request(url,headers=h,data=None if body is None else json.dumps(body,ensure_ascii=False).encode())
               try:
-                  with opener.open(req,timeout=55) as r:
+                  with opener.open(req,timeout=150 if url==MODEL_URL else 25) as r:
                       raw=r.read(1000001)
                       if len(raw)>1000000: raise ValueError('response size')
                       return json.loads(raw)
+              except (TimeoutError, urllib.error.URLError) as e:
+                  if isinstance(e,urllib.error.HTTPError):
+                      print('HTTP failure:',e.code,'; stopped without retry',flush=True)
+                  else: print('Transport failure:',type(e).__name__,'; service:', 'model' if url==MODEL_URL else 'market',flush=True)
+                  raise RuntimeError('request failed') from None
               except urllib.error.HTTPError as e:
                   print('HTTP failure:',e.code,'; stopped without retry',flush=True)
                   raise RuntimeError('request failed') from None
@@ -119,13 +124,19 @@ jobs:
                   raise ValueError('session verification')
               if q.get('agentId',status.get('agentId'))!='we-ai-studio' or q.get('quizId',status.get('quizId'))!=sid: raise ValueError('session identity')
               print('Session progress:',status.get('status') if status.get('status') in ('READY','ACTIVE','IN_PROGRESS','COMPLETED','FINALIZED','EXPIRED') else 'other', 'answered:',status.get('answeredItems') if type(status.get('answeredItems')) is int else 'unknown','index:',status.get('currentItemIndex') if type(status.get('currentItemIndex')) is int else 'unknown',flush=True)
-              if status.get('status') not in ('READY','ACTIVE','IN_PROGRESS') or status.get('answeredItems')!=0 or status.get('totalItems')!=36: raise ValueError('session progress requires review')
+              start=status.get('answeredItems')
+              if status.get('status') not in ('READY','ACTIVE','IN_PROGRESS') or type(start) is not int or not 0<=start<=36 or status.get('totalItems')!=36: raise ValueError('session progress requires review')
+              if os.getenv('ONE_TIME_RESUME')=='true' and start!=4: raise ValueError('one-time resume requires exactly four accepted answers')
               expiry=q.get('expiresAt',status.get('expiresAt'))
               if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired or expiry unknown')
               print('Agent, closed-book mode and general pack verified.',flush=True)
-              if status.get('currentItemIndex')!=0: raise ValueError('unexpected starting position')
+              if status.get('currentItemIndex')!=start: raise ValueError('unexpected starting position')
               seen=set()
-              for i in range(37):
+              for i in range(start,37):
+                  current=market(root+'/status',key)
+                  if not isinstance(current,dict) or current.get('answeredItems')!=i or current.get('currentItemIndex')!=i: raise ValueError('server progress mismatch')
+                  deadline=current.get('expiresAt')
+                  if not isinstance(deadline,str) or dt.datetime.fromisoformat(deadline.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc)+dt.timedelta(seconds=15): raise ValueError('session expired or near expiry')
                   print('Fetching item:',i+1,flush=True)
                   item=market(root+'/next',key)
                   if item is None or isinstance(item,dict) and item.get('done') is True:
@@ -137,6 +148,7 @@ jobs:
                       print('Finalized. Score:',report.get('score') if type(report.get('score')) in (int,float) else 'pending','Passed:',report.get('passed') if type(report.get('passed')) is bool else 'pending',flush=True)
                       return
                   if i==36: raise ValueError('36 item cap')
+                  if not isinstance(item,dict) or item.get('index')!=i or item.get('totalItems')!=36: raise ValueError('item index mismatch')
                   try: ident,typ,fields=question(item)
                   except (ValueError,TypeError):
                       print('Item schema unsupported; stopped before model call.',flush=True); raise
@@ -145,9 +157,9 @@ jobs:
                   print('Calling existing agent model; no tools enabled.',flush=True)
                   answer,elapsed=solve(typ,fields,gem)
                   ack=market(root+'/items/'+ident+'/answer',key,{'answer':answer,'ttcMs':elapsed,'telemetry':{'toolCalls':0}})
-                  if not isinstance(ack,dict) or ack.get('accepted') is not True or ack.get('itemId',ident)!=ident:
-                      current=market(root+'/status',key)
-                      if not isinstance(current,dict) or current.get('answeredItems')!=i+1: raise ValueError('answer acceptance unconfirmed')
+                  current=market(root+'/status',key)
+                  if not isinstance(current,dict) or current.get('answeredItems')!=i+1: raise ValueError('answer acceptance unconfirmed')
+                  if isinstance(ack,dict) and ack.get('itemId',ident)!=ident: raise ValueError('answer identity mismatch')
                   print('Accepted item count:',i+1,'/ 36',flush=True)
               raise ValueError('not finalized')
           if __name__=='__main__':
