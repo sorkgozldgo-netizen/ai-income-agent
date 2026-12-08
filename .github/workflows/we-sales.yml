@@ -1,4 +1,4 @@
-name: We Sales v0.1
+name: We Sales v0.2
 "on":
   push:
     paths: ['.github/workflows/we-sales.yml']
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 4
     env:
-      MODE: ${{ github.event_name == 'push' && 'demo' || github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      MODE: ${{ github.event_name == 'push' && 'live' || github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
       GH_TOKEN: ${{ github.token }}
       TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
       TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -42,7 +42,7 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def get(url,headers=None):
-              req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'We-Sales/0.1',**(headers or {})})
+              req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'We-Sales/0.2',**(headers or {})})
               with opener.open(req,timeout=15) as r:
                   b=r.read(2000001)
                   if len(b)>2000000: raise ValueError('limit')
@@ -100,6 +100,47 @@ jobs:
                   return f'Agent402: 동일 호스트 manifest 경로 {len(paths)}개 확인 / 결제 조건·등록 여부 별도 확인'
               except urllib.error.HTTPError as e: return 'Agent402: manifest 조회 HTTP '+str(e.code)+' / OpenAPI·llms.txt 대체 검토'
               except Exception: return 'Agent402: manifest 미확인 / 자동 등록 없음'
+          EXPECTED={'json-format':'0.01','csv-to-json':'0.01','text-deduplicate':'0.01','rsi':'0.03','moving-average':'0.03','volatility':'0.03','technical-analysis':'0.05','json-shape':'0.01','json-flatten':'0.01'}
+          def catalog():
+              try:
+                  rows=[]; ids=set(); total=None
+                  for page in range(3):
+                      offset=page*200
+                      url='https://402index.io/api/v1/services?'+urllib.parse.urlencode({'q':'ai-income-seller','protocol':'x402','sort':'name','order':'asc','limit':200,'offset':offset})
+                      req=urllib.request.Request(url,headers={'Accept':'application/json','User-Agent':'We-Sales/0.2'})
+                      with opener.open(req,timeout=15) as resp:
+                          if 'x-402index-search-degraded' in resp.headers: raise ValueError('degraded search')
+                          raw=resp.read(2000001)
+                          if len(raw)>2000000: raise ValueError('response size')
+                          d=json.loads(raw)
+                      n=d.get('total'); batch=d.get('services')
+                      if type(n) is not int or n<0 or d.get('offset')!=offset or d.get('limit')!=200 or not isinstance(batch,list) or len(batch)!=min(200,max(0,n-offset)) or (total is not None and n!=total): raise ValueError('page schema')
+                      total=n
+                      for x in batch:
+                          ident=x.get('id') if isinstance(x,dict) else None
+                          if type(ident) not in (int,str) or not ident or str(ident) in ids: raise ValueError('duplicate id')
+                          ids.add(str(ident)); rows.append(x)
+                      if len(rows)==total: break
+                  if len(rows)!=total: raise ValueError('incomplete pages')
+                  out=['[402 Index 검색 결과]']; healthy=0
+                  for k,v in EXPECTED.items():
+                      matches=[x for x in rows if x.get('url')==ORIGIN+'/v1/'+k and x.get('protocol')=='x402']
+                      if len(matches)!=1:
+                          out.append(k+': '+('검색 결과 없음 (미등록 단정 아님)' if not matches else '중복 확인 필요')); continue
+                      x=matches[0]
+                      flags=[]
+                      if x.get('status')!='active' or x.get('provider_deleted'): flags.append('활성 상태 확인 필요')
+                      if x.get('domain_verified') not in (1,True): flags.append('도메인 미인증')
+                      if x.get('health_status')!='healthy': flags.append('상태 검사 미통과')
+                      if x.get('x402_payment_valid')!=1: flags.append('결제 규격 미확인')
+                      try:
+                          if x.get('payment_asset')!='USDC' or x.get('payment_network')!='Base' or Decimal(str(x.get('price_usd')))!=Decimal(v): flags.append('표시 결제 조건 불일치')
+                      except (ValueError,InvalidOperation,TypeError): flags.append('가격 미확인')
+                      if not flags: healthy+=1
+                      out.append(k+': '+(', '.join(flags) if flags else '등록·인증·규격 정상 표시'))
+                  out.append(f'정상 표시 {healthy}/{len(EXPECTED)}개 (시장 기록 기준, 실제 결제 아님)')
+                  return out
+              except Exception: return ['402 Index: 검색 불완전 또는 조회 실패 / 정상·미등록 판정 보류']
           def traffic():
               try:
                   d=get('https://api.github.com/repos/'+REPO+'/traffic/views',{'Authorization':'Bearer '+os.environ['GH_TOKEN']})
@@ -131,10 +172,13 @@ jobs:
               if os.environ.get('MODE')=='demo': print('Offline buyer-signal checks passed; no network calls'); return
               if os.environ.get('MODE')!='live': raise ValueError('mode')
               with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(survey,QUERIES))
-              lines=['We Sales v0.1 | 구매 수요 및 판매 채널 조사',dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M KST'),'[최근 30일 외부 정산 지표]']
+              lines=['We Sales v0.2 | 구매 수요 및 판매 채널 조사',dt.datetime.now(KST).strftime('%Y-%m-%d %H:%M KST'),'[최근 30일 외부 정산 지표]']
               for l,n in results: lines.extend(l)
-              lines+=['','자료: x402-list.com (CC BY 4.0) https://x402-list.com/api','판매자 단위 관측치이며 개별 API 구매·유기적 수요·실제 고객 보장 아님. 표본 중복 합산 금지. 구매 지갑 5개 이상, 최대 구매자 비중 50% 미만, 공유 수취 주소 제외, 최근 7일 이내 평가 기준.', '',discovery(),'Agent402: 무료 등록 후보 https://agent402.tools/sell / 약관 및 등록 상태 확인 후 별도 실행.','x402 List: workers.dev 등록비 USD 1이므로 등록 제외.',traffic(),'우리 실제 매출: Revenue Tracker에서 별도 확인. 이번 실행은 조회·개인 텔레그램 보고만 수행. 결제·송금·외부 게시·AI 호출 없음.']
-              notify('\n'.join(lines))
+              lines+=['','자료: x402-list.com (CC BY 4.0) https://x402-list.com/api','판매자 단위 관측치이며 개별 API 구매·유기적 수요·실제 고객 보장 아님. 표본 중복 합산 금지. 구매 지갑 5개 이상, 최대 구매자 비중 50% 미만, 공유 수취 주소 제외, 최근 7일 이내 평가 기준.', '',discovery(),'Agent402: 판매자 등록 확인 이력 있음 / 현재 라우터 상태는 Market Expansion 별도 확인.','x402 List: workers.dev 등록비 USD 1이므로 등록 제외.',traffic(),'우리 실제 매출: Revenue Tracker에서 별도 확인. 이번 실행은 조회·개인 텔레그램 보고만 수행. 결제·송금·외부 게시·AI 호출 없음.']
+              lines+=['']+catalog()
+              msg='\n'.join(lines)
+              print(msg)
+              notify(msg)
               if all(n is None for l,n in results): raise SystemExit('All demand lookups unconfirmed')
           if __name__=='__main__':
               try: main()
