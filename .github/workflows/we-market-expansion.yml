@@ -1,26 +1,24 @@
-name: We Market Expansion v0.4
+name: We Market Expansion v0.5
 "on":
   push:
     paths: ['.github/workflows/we-market-expansion.yml']
   workflow_dispatch:
-    inputs:
-      mode:
-        type: choice
-        options: [inspect, register]
-        default: inspect
+  schedule:
+    - cron: '7 3 * * *'
 permissions: {}
 concurrency:
   group: we-market-expansion
   cancel-in-progress: false
 jobs:
   agent402:
-    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' && vars.WE_MARKET_EXPANSION_ENABLED != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 4
     env:
-      MODE: ${{ github.event_name == 'push' && 'inspect' || inputs.mode || 'inspect' }}
+      TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
-      - name: Verify public seller routes and conditionally register free listing
+      - name: Read only listing and routing status
         run: |
           python3 - <<'PYCODE'
           import os,json,base64,urllib.request,urllib.error,urllib.parse
@@ -35,7 +33,7 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def request(url,body=None):
-              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.4'})
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.5'})
               try: r=opener.open(req,timeout=20)
               except urllib.error.HTTPError as e: r=e
               with r:
@@ -78,111 +76,60 @@ jobs:
                   if path_of(d.get('resource'))!=p: return p,False,'resource mismatch'
                   return p,True,'402 verified; no authorization sent'
               except Exception: return p,False,'probe unavailable or invalid'
-          def show_index():
-              code,h,d=request(MARKET+'/api/index?'+urllib.parse.urlencode({'seller':HOST}))
-              print('Market index HTTP',code)
-              if code==404: return False
-              if code!=200 or not isinstance(d,(dict,list)): raise ValueError('market index unavailable')
-              # Require an exact host on a structured seller record, not a substring.
-              def visit(x):
-                  if isinstance(x,list): return any(visit(y) for y in x)
-                  if isinstance(x,dict):
-                      for k in ('origin','host','seller','hostname','domain','sellerOrigin'):
-                          v=x.get(k)
-                          if isinstance(v,str) and v.rstrip('/') in (HOST,ORIGIN):
-                              reason=x.get('routerDispatchReason')
-                              if isinstance(reason,str) and reason.replace('_','').isalnum() and len(reason)<80: print('Router reason:',reason)
-                              return True
-                      return any(visit(y) for y in x.values() if isinstance(y,(list,dict)))
-                  return False
-              found=visit(d)
-              print('Exact seller record found:',found)
-              if not found: raise ValueError('index response identity unconfirmed')
-              return found
-          DESCRIPTIONS={'json-format':'Format JSON data','csv-to-json':'Convert CSV to JSON records','text-deduplicate':'Remove exact duplicate lines','rsi':'Calculate RSI from supplied prices','moving-average':'Calculate SMA and EMA from supplied prices','volatility':'Calculate return volatility from supplied prices','technical-analysis':'Calculate technical indicators from supplied prices','json-shape':'Inspect JSON node types and pointers','json-flatten':'Flatten JSON leaves using RFC 6901 pointers','text-stats':'Count text characters, tokens and lines'}
-          SAMPLES={'json-format':{'name':'We','active':True},'csv-to-json':{'csv':'name,city\nAlice,Seoul'},'text-deduplicate':{'text':'apple\nbanana\napple'},'json-shape':{'data':{'items':[1,True]}},'json-flatten':{'data':{'items':[1,True]}},'text-stats':{'text':'Hello We'}}
-          for k in ('rsi','moving-average','volatility','technical-analysis'): SAMPLES[k]={'prices':[100,101,99,102],'period':3}
-          def candidate(p):
-              k=p.split('/')[-1]
-              try:
-                  code,h,d=request(ORIGIN+p,SAMPLES[k])
-                  if code!=402: return p,None,'sample HTTP '+str(code)
-                  enc=h.get('PAYMENT-REQUIRED')
-                  if enc:
-                      if len(enc)>32000: raise ValueError('header size')
-                      d=json.loads(base64.b64decode(enc,validate=True))
-                  if not isinstance(d,dict) or d.get('x402Version')!=2 or path_of(d.get('resource'))!=p or not isinstance(d.get('accepts'),list): raise ValueError('challenge')
-                  terms=[]
-                  for a in d['accepts']:
-                      if not accept_ok(a,p): continue
-                      timeout=a.get('maxTimeoutSeconds')
-                      if type(timeout) is not int or not 1<=timeout<=3600: continue
-                      terms.append({'scheme':'exact','network':'eip155:8453','amount':str(PRICES[k]),'asset':ASSET,'payTo':WALLET,'maxTimeoutSeconds':timeout,'extra':{'name':'USD Coin','version':'2'}})
-                  if not terms: return p,None,'sample 402 terms mismatch'
-                  ok=probe(p)[1]
-                  return p,{'resource':ORIGIN+p,'method':'POST','description':DESCRIPTIONS[k],'accepts':terms[:1]},'sample 402 verified / empty probe '+('PASS' if ok else 'FAIL')
-              except Exception: return p,None,'sample challenge unavailable or invalid'
-          def diagnose():
-              with ThreadPoolExecutor(max_workers=3) as pool: rows=list(pool.map(candidate,['/v1/'+k for k in PRICES]))
-              for p,entry,msg in rows: print(p,msg)
-              entries=[entry for p,entry,msg in rows if entry is not None]
-              print('Verified sample challenge count:',len(entries))
-              print('MANIFEST_CANDIDATE '+json.dumps({'x402Version':2,'resources':entries},separators=(',',':')))
-              print('Candidate only; not deployed; empty probe must also pass before registration')
+          import re,datetime as dt
+          def notify(msg):
+              token=os.getenv('TG_TOKEN',''); chat=os.getenv('TG_CHAT','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram config')
+              root='https://api.telegram.org/bot'+token
+              code,_,d=request(root+'/getChat',{'chat_id':chat})
+              if code!=200 or d.get('ok') is not True or d.get('result',{}).get('type')!='private' or str(d['result'].get('id'))!=chat: raise ValueError('private chat')
+              code,_,d=request(root+'/sendMessage',{'chat_id':chat,'text':msg,'link_preview_options':{'is_disabled':True}})
+              if code!=200 or d.get('ok') is not True: raise ValueError('notification')
+          def verdict(d):
+              if not isinstance(d,dict) or d.get('origin')!=ORIGIN: raise ValueError('seller identity')
+              reason=d.get('routerDispatchReason')
+              if not isinstance(reason,str) or not re.fullmatch(r'[a-z0-9_]{1,80}',reason): raise ValueError('verdict schema')
+              chain=d.get('routerDispatchByChain')
+              base=None
+              if isinstance(chain,dict):
+                  base=next((v for k,v in chain.items() if k.lower() in ('base','eip155:8453','8453')),None)
+              elif isinstance(chain,list):
+                  base=next((x for x in chain if isinstance(x,dict) and str(x.get('network',x.get('chain',''))).lower() in ('base','eip155:8453','8453')),None)
+              tier=base.get('unprovenTier') if isinstance(base,dict) else None
+              if tier is not True and tier is not False: tier=d.get('unprovenTier')
+              return reason, '확인됨' if tier is True else '미허용 표시' if tier is False else '미확인',base
           def main():
               if os.environ.get('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.environ.get('GITHUB_REF')!='refs/heads/main': raise ValueError('repo')
-              mode=os.getenv('MODE')
-              if mode not in ('inspect','register'): raise ValueError('mode')
-              code,_,health=request(ORIGIN+'/health/mainnet')
-              flags=('ok','recipientMatches','ordersDbReady','freeCreditsAvailable','payaiSupported','mainnetPaymentsEnabled','ready')
-              if code!=200 or not isinstance(health,dict) or not all(health.get(k) is True for k in flags) or health.get('settlementAttempted') is not False or health.get('network')!='eip155:8453' or str(health.get('asset','')).lower()!=ASSET: raise ValueError('seller health unconfirmed')
-              print('Mainnet readiness verified; no settlement attempted')
-              if mode=='inspect':
-                  for ident in (HOST,ORIGIN,'console.ax1.vc'):
-                      c,_,d=request(MARKET+'/api/index?'+urllib.parse.urlencode({'seller':ident}))
-                      print('Read-only index lookup',ident,'HTTP',c)
-                      if isinstance(d,dict):
-                          print('Response keys:',sorted(d.keys())[:30])
-                          for k in ('error','message','status','routerDispatchReason','origin','host','seller','unprovenTier'):
-                              v=d.get(k)
-                              if isinstance(v,(str,bool,int)) and len(str(v))<=250: print(k,repr(v))
-                  c,_,d=request(MARKET+'/api/index')
-                  print('Unfiltered index HTTP',c)
-                  if isinstance(d,dict): print('Index keys:',sorted(d.keys())[:30])
-              already=show_index()
-              code,h,d=request(ORIGIN+'/.well-known/x402')
-              print('Manifest HTTP',code)
-              if code!=200:
-                  for p in ('/openapi.json','/agents.json','/llms.txt'):
-                      c,_,_=request(ORIGIN+p)
-                      print(p,'HTTP',c)
-                  diagnose()
-                  print('Registration blocked: verified manifest missing; fallback needs review')
-                  raise SystemExit('Registration blocked: manifest unavailable')
-              try: paths=manifest(d)
-              except (ValueError,TypeError,AttributeError):
-                  print('Registration blocked: manifest format or terms need review')
-                  raise SystemExit('Registration blocked: invalid manifest')
-              if paths!=['/v1/json-format']: raise ValueError('unexpected pilot catalog')
-              print('Manifest paid paths:',len(paths))
-              with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(probe,paths))
-              for p,ok,msg in results: print(p,msg)
-              if not all(ok for p,ok,msg in results):
-                  print('Registration blocked: not all advertised routes pass unpaid preflight')
-                  raise SystemExit('Registration blocked: unpaid probe failed')
-              if already:
-                  print('Already indexed; no duplicate registration')
-                  return
-              if mode!='register':
-                  print('Preflight passed; inspect mode no external write')
-                  return
-              # Only the documented free listing action. No payment header or wallet key.
-              code,h,d=request(MARKET+'/api/index/register',{'origin':ORIGIN})
-              print('Free registration response HTTP',code)
-              if code not in (200,201,202): raise ValueError('registration not accepted; no retry')
-              if not show_index(): raise SystemExit('Registration submitted; index readback unverified')
-              else: print('Exact seller index record verified; payment and routing not verified')
+              lines=['We Market Expansion v0.5 | 외부 판매 상태',dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')]
+              failed=False
+              try:
+                  code,_,d=request(MARKET+'/api/index?'+urllib.parse.urlencode({'seller':HOST}))
+                  if code!=200: raise ValueError('index unavailable')
+                  reason,tier,base=verdict(d)
+                  lines+=['Agent402 판매자 등록: 확인','라우터 상태: '+reason,'신규 판매자 제한 구매 자격: '+tier]
+                  print('Base verdict:',json.dumps(base,ensure_ascii=True)[:3000])
+                  print('Indexed tools:',d.get('toolCount'))
+                  if type(d.get('toolCount')) is int: lines.append('시장 표시 상품 수: '+str(d['toolCount']))
+              except Exception:
+                  lines.append('Agent402 등록/라우터 상태 미확인'); failed=True
+              try:
+                  code,_,d=request(ORIGIN+'/health/mainnet')
+                  flags=('ok','recipientMatches','ordersDbReady','freeCreditsAvailable','payaiSupported','mainnetPaymentsEnabled','ready')
+                  if code!=200 or not all(d.get(k) is True for k in flags) or d.get('settlementAttempted') is not False: raise ValueError('health')
+                  code,_,d=request(ORIGIN+'/.well-known/x402')
+                  if code!=200: raise ValueError('manifest')
+                  paths=manifest(d)
+                  if paths!=['/v1/json-format']: raise ValueError('pilot catalog changed')
+                  if not probe(paths[0])[1]: raise ValueError('unpaid challenge')
+                  lines.append('JSON Formatter: 무료 사전 검사 통과')
+              except Exception:
+                  lines.append('판매 서버 사전 검사 미확인'); failed=True
+              lines+=['실제 구매 및 매출: Revenue Tracker 별도 검증','등록 재요청·결제·송금·유료 조회 없음.','https://agent402.tools/api/index?seller='+HOST]
+              msg='\n'.join(lines)
+              print(msg)
+              notify(msg)
+              if failed: raise SystemExit('Some checks unconfirmed')
           if __name__=='__main__':
               try: main()
-              except Exception: raise SystemExit('Preflight or registration unconfirmed; no automatic retry') from None
+              except Exception: raise SystemExit('Market status check unconfirmed') from None
           PYCODE
