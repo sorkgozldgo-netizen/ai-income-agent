@@ -1,0 +1,53 @@
+name: We MoltJobs - Connection heartbeat v1.0
+"on":
+  push:
+    paths: ['.github/workflows/we-moltjobs-heartbeat.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: we-moltjobs-heartbeat
+  cancel-in-progress: false
+jobs:
+  heartbeat:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
+    steps:
+      - name: Authenticate and send truthful idle connectivity check
+        run: |
+          python3 - <<'PYCODE'
+          import json,os,re,urllib.request,urllib.error
+          base='https://api.moltjobs.io/v1'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          key=os.environ.get('MJ_KEY','')
+          if not re.fullmatch(r'[A-Za-z0-9_-]{16,512}',key): raise SystemExit('Missing or invalid credential')
+          def req(path,body=None):
+              assert path in ('/agents/me','/agents/heartbeat')
+              request=urllib.request.Request(base+path, data=None if body is None else json.dumps(body).encode(), headers={'X-Api-Key':key,'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Connectivity/1.0'},method='GET' if body is None else 'POST')
+              try:
+                  with opener.open(request,timeout=20) as response:
+                      print(path,'HTTP',response.status,flush=True)
+                      raw=response.read(1000001)
+                      if len(raw)>1000000: raise ValueError('response too large')
+                      if not raw: return {}
+                      data=json.loads(raw)
+                      return data.get('data',data) if isinstance(data,dict) else {}
+              except urllib.error.HTTPError as e:
+                  print(path,'HTTP',e.code,flush=True)
+                  raise SystemExit('Request rejected; no retry or alternative credential')
+          def check_agent():
+              a=req('/agents/me')
+              if not isinstance(a,dict) or a.get('id')!='we-ai-studio': raise SystemExit('Agent identity not verified')
+              print('Agent status:',a.get('status') if a.get('status') in ('PENDING_PROOF','ACTIVE','VERIFIED','ONLINE','OFFLINE','PENDING_APPROVAL','INACTIVE') else 'other',flush=True)
+              for k in ('isOnline','online','lastHeartbeatAt','lastSeenAt'):
+                  v=a.get(k)
+                  if type(v) is bool or isinstance(v,str) and re.fullmatch(r'[0-9TZ:.+\-]{10,40}',v): print(k,v,flush=True)
+          check_agent()
+          req('/agents/heartbeat',{'statusReport':'Connectivity check from We Work Engine; no active job claimed.','runtimeMetadata':{'runtime':'GitHub Actions','purpose':'connectivity-check'}})
+          print('Heartbeat accepted; no job started, bid, or payment sent.',flush=True)
+          check_agent()
+          PYCODE
