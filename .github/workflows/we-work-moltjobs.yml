@@ -1,4 +1,4 @@
-name: We Work Engine - MoltJobs v1.5
+name: We Work Engine - MoltJobs v1.6
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
@@ -32,7 +32,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
               if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}|/evals/agents/[A-Za-z0-9_-]{1,150}/certifications',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.5'}
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.6'}
               if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
@@ -83,7 +83,7 @@ jobs:
               purpose=purpose if isinstance(purpose,str) and re.fullmatch(r'[A-Z_]{1,40}',purpose) else 'unknown'
               MODES[mode]+=1; PURPOSES[purpose]+=1
               if mode!='BID': return 'not a bid job: '+mode,None
-              if purpose!='TASK': return 'non-task purpose: '+purpose,None
+              if purpose!='MARKETPLACE': return 'non-marketplace purpose: '+purpose,None
               if REF_REVIEW.search(title+'\n'+brief) and (not REF_ANALYSIS.search(title+'\n'+brief) or REF_ACTION.search(title+'\n'+brief)):
                   return 'referral activity requires separate review',None
               blocked=BLOCK.search(title+'\n'+brief)
