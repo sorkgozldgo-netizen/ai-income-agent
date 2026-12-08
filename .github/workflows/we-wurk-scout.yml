@@ -1,4 +1,4 @@
-name: We WURK - Free work scout v0.3
+name: We WURK - Free work scout v0.4
 "on":
   push:
     paths: ['.github/workflows/we-wurk-scout.yml']
@@ -16,6 +16,7 @@ jobs:
     timeout-minutes: 6
     env:
       WURK_KEY: ${{ secrets.WE_WURK_API_KEY }}
+      WURK_ACCOUNT_ID: ${{ secrets.WE_WURK_ACCOUNT_ID }}
       TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
     steps:
@@ -26,7 +27,7 @@ jobs:
           from decimal import Decimal
           from collections import Counter
           BASE='https://api.wurk.fun'
-          ACCOUNT='acct_3f25a11f-5240-45f2-add2-bd6de216e93c'
+          ACCOUNT=os.getenv('WURK_ACCOUNT_ID','')
           ID=re.compile(r'[A-Za-z0-9]{1,16}\Z')
           PAY=re.compile(r'\b(?:x402|pay[- ]per[- ]use|upfront|gas fee|paid (?:api|tool|call)|payment|deposit|purchase|buy|transfer|send (?:usdc|sol|crypto)|transaction signature)\b',re.I)
           SOC=re.compile(r'\b(?:repost|retweet|like this post|follow (?:us|our|the)|referral|recruit|followers|engagement campaign)\b',re.I)
@@ -37,7 +38,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def read(path,key):
               if not (path=='/profile' or re.fullmatch(r'/jobs/available\?limit=20(?:&cursor=[A-Za-z0-9%_.~+-]{1,2048})?',path) or re.fullmatch(r'/jobs/[A-Za-z0-9]{1,16}',path)): raise ValueError('read path')
-              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.2'},method='GET')
+              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.3'},method='GET')
               try:
                   with opener.open(req,timeout=20) as r:
                       raw=r.read(1000001)
@@ -85,12 +86,14 @@ jobs:
               key=os.getenv('WURK_KEY','')
               if not key: raise ValueError('WURK API key not configured')
               if not 8<=len(key)<=512 or any(ord(c)<33 or ord(c)>126 for c in key): raise ValueError('credential format')
+              if not ACCOUNT or not re.fullmatch(r'[A-Za-z0-9_-]{1,150}',ACCOUNT): raise ValueError('Expected account ID not configured')
               p=read('/profile',key)
               def canonical_account(v):
                   if not isinstance(v,str): return None
                   v=v.removeprefix('acct_').lower()
                   return v if re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',v) else None
-              identity=canonical_account(p.get('accountId'))==canonical_account(ACCOUNT)
+              expected=canonical_account(ACCOUNT)
+              identity=p.get('accountId')==ACCOUNT or (expected is not None and canonical_account(p.get('accountId'))==expected)
               agent_type=isinstance(p.get('accountType'),str) and p['accountType'].lower()=='agent'
               print('Account ID match:',identity,'Agent type match:',agent_type,flush=True)
               if not identity or not agent_type:
