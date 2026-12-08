@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.0
+name: We MoltJobs Closed Book Eval v1.1
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      SESSION: ${{ inputs.session_id }}
+      SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
       FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
@@ -90,7 +90,7 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               selftest()
-              if os.getenv('EVENT')!='workflow_dispatch': return
+              inspect=os.getenv('EVENT')!='workflow_dispatch'
               sid=os.getenv('SESSION','').strip()
               if not re.fullmatch(r'eval_[A-Za-z0-9_-]{6,100}',sid): raise ValueError('session ID')
               key=os.getenv('MJ_KEY',''); gem=os.getenv('GEM_KEY','')
@@ -100,6 +100,19 @@ jobs:
               root='/evals/'+sid
               status=market(root+'/status',key)
               if not isinstance(status,dict): raise ValueError('session status')
+              if inspect:
+                  def meta(obj,level=0):
+                      if level>3 or not isinstance(obj,dict): return {}
+                      out={}
+                      for k,v in obj.items():
+                          if not re.fullmatch(r'[A-Za-z0-9_]{1,60}',k): continue
+                          if k.lower() in ('mode','packid','packtitle','title','agentid','quizid','sessionid','status','state','expiresat','itemcount','totalitems','answeredcount','answereditems','passpct','id','slug','name','price','priceusdc','isfree','durationmin') and (type(v) in (int,bool,float) or isinstance(v,str) and len(v)<=150): out[k]=v
+                          elif k in ('quiz','session','pack','eval','progress','evaluation','config','agent') and isinstance(v,dict): out[k]=meta(v,level+1)
+                          else: out[k]=type(v).__name__
+                      return out
+                  print('Session metadata only:',json.dumps(meta(status),ensure_ascii=True),flush=True)
+                  print('Read-only inspection; no next item, model call or submission.',flush=True)
+                  return
               # The current UI-created session must match the intended identity and closed-book pack.
               q=status.get('quiz') if isinstance(status.get('quiz'),dict) else status
               mode=q.get('mode',status.get('mode'))
