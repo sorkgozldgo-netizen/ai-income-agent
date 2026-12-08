@@ -1,4 +1,4 @@
-name: We Market Expansion v0.1
+name: We Market Expansion v0.2
 "on":
   push:
     paths: ['.github/workflows/we-market-expansion.yml']
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      MODE: ${{ github.event_name == 'push' && 'register' || inputs.mode || 'inspect' }}
+      MODE: ${{ github.event_name == 'push' && 'inspect' || inputs.mode || 'inspect' }}
     steps:
       - name: Verify public seller routes and conditionally register free listing
         run: |
@@ -35,7 +35,7 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def request(url,body=None):
-              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.1'})
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.2'})
               try: r=opener.open(req,timeout=20)
               except urllib.error.HTTPError as e: r=e
               with r:
@@ -97,6 +97,36 @@ jobs:
               found=visit(d)
               print('Exact seller record found:',found)
               return found
+          DESCRIPTIONS={'json-format':'Format JSON data','csv-to-json':'Convert CSV to JSON records','text-deduplicate':'Remove exact duplicate lines','rsi':'Calculate RSI from supplied prices','moving-average':'Calculate SMA and EMA from supplied prices','volatility':'Calculate return volatility from supplied prices','technical-analysis':'Calculate technical indicators from supplied prices','json-shape':'Inspect JSON node types and pointers','json-flatten':'Flatten JSON leaves using RFC 6901 pointers','text-stats':'Count text characters, tokens and lines'}
+          SAMPLES={'json-format':{'name':'We','active':True},'csv-to-json':{'csv':'name,city\nAlice,Seoul'},'text-deduplicate':{'text':'apple\nbanana\napple'},'json-shape':{'data':{'items':[1,True]}},'json-flatten':{'data':{'items':[1,True]}},'text-stats':{'text':'Hello We'}}
+          for k in ('rsi','moving-average','volatility','technical-analysis'): SAMPLES[k]={'prices':[100,101,99,102],'period':3}
+          def candidate(p):
+              k=p.split('/')[-1]
+              try:
+                  code,h,d=request(ORIGIN+p,SAMPLES[k])
+                  if code!=402: return p,None,'sample HTTP '+str(code)
+                  enc=h.get('PAYMENT-REQUIRED')
+                  if enc:
+                      if len(enc)>32000: raise ValueError('header size')
+                      d=json.loads(base64.b64decode(enc,validate=True))
+                  if not isinstance(d,dict) or d.get('x402Version')!=2 or path_of(d.get('resource'))!=p or not isinstance(d.get('accepts'),list): raise ValueError('challenge')
+                  terms=[]
+                  for a in d['accepts']:
+                      if not accept_ok(a,p): continue
+                      timeout=a.get('maxTimeoutSeconds')
+                      if type(timeout) is not int or not 1<=timeout<=3600: continue
+                      terms.append({'scheme':'exact','network':'eip155:8453','amount':str(PRICES[k]),'asset':ASSET,'payTo':WALLET,'maxTimeoutSeconds':timeout,'extra':{'name':'USD Coin','version':'2'}})
+                  if not terms: return p,None,'sample 402 terms mismatch'
+                  ok=probe(p)[1]
+                  return p,{'resource':ORIGIN+p,'method':'POST','description':DESCRIPTIONS[k],'accepts':terms[:1]},'sample 402 verified / empty probe '+('PASS' if ok else 'FAIL')
+              except Exception: return p,None,'sample challenge unavailable or invalid'
+          def diagnose():
+              with ThreadPoolExecutor(max_workers=3) as pool: rows=list(pool.map(candidate,['/v1/'+k for k in PRICES]))
+              for p,entry,msg in rows: print(p,msg)
+              entries=[entry for p,entry,msg in rows if entry is not None]
+              print('Verified sample challenge count:',len(entries))
+              print('MANIFEST_CANDIDATE '+json.dumps({'x402Version':2,'resources':entries},separators=(',',':')))
+              print('Candidate only; not deployed; empty probe must also pass before registration')
           def main():
               if os.environ.get('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.environ.get('GITHUB_REF')!='refs/heads/main': raise ValueError('repo')
               mode=os.getenv('MODE')
@@ -108,6 +138,7 @@ jobs:
                   for p in ('/openapi.json','/agents.json','/llms.txt'):
                       c,_,_=request(ORIGIN+p)
                       print(p,'HTTP',c)
+                  diagnose()
                   print('Registration blocked: verified manifest missing; fallback needs review')
                   return
               try: paths=manifest(d)
