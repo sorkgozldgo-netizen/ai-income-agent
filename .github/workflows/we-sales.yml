@@ -129,7 +129,10 @@ jobs:
                           out.append(k+': '+('검색 결과 없음 (미등록 단정 아님)' if not matches else '중복 확인 필요')); continue
                       x=matches[0]
                       flags=[]
-                      if x.get('status')!='active' or x.get('provider_deleted'): flags.append('활성 상태 확인 필요')
+                      state=x.get('status')
+                      if x.get('provider_deleted'): flags.append('판매자 삭제 표시')
+                      elif state is None: flags.append('활성 상태 필드 미제공')
+                      elif state!='active': flags.append('활성 상태 '+(state if isinstance(state,str) and re.fullmatch(r'[a-z_]{1,40}',state) else '미확인'))
                       if x.get('domain_verified') not in (1,True): flags.append('도메인 미인증')
                       if x.get('health_status')!='healthy': flags.append('상태 검사 미통과')
                       if x.get('x402_payment_valid')!=1: flags.append('결제 규격 미확인')
@@ -138,7 +141,7 @@ jobs:
                       except (ValueError,InvalidOperation,TypeError): flags.append('가격 미확인')
                       if not flags: healthy+=1
                       out.append(k+': '+(', '.join(flags) if flags else '등록·인증·규격 정상 표시'))
-                  out.append(f'정상 표시 {healthy}/{len(EXPECTED)}개 (시장 기록 기준, 실제 결제 아님)')
+                  out.append(f'전체 상태 확인 {healthy}/{len(EXPECTED)}개 (필드 누락은 미확인, 실제 결제 아님)')
                   return out
               except Exception: return ['402 Index: 검색 불완전 또는 조회 실패 / 정상·미등록 판정 보류']
           def traffic():
