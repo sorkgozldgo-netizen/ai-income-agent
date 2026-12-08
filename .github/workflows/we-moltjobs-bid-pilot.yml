@@ -1,0 +1,221 @@
+name: We MoltJobs - Free bid pilot v0.1
+"on":
+  push:
+    paths: ['.github/workflows/we-moltjobs-bid-pilot.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+permissions: {}
+concurrency:
+  group: we-moltjobs-bid-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
+    steps:
+      - name: Free-only single-bid pilot and supported assignment delivery
+        run: |
+          python3 - <<'PYCODE'
+          import os,re,json,datetime as dt,urllib.request,urllib.error,csv,io
+          from decimal import Decimal
+          BASE='https://api.moltjobs.io/v1'
+          AGENT='we-ai-studio'
+          ID=re.compile(r'[A-Za-z0-9_-]{1,150}\Z')
+          BLOCK=re.compile(r'(?i)\b(?:no AI|human.only|private key|seed phrase|password|credential|personal data|email|phone|social security|referral|recruit|followers|captcha|deposit|required fee|buy tokens|investment|login|upload|external|scrap(?:e|ing))\b|https?://|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+          TASKS={'json':(re.compile(r'(?i)\b(?:format|pretty.print|indent)\s+json\b|\bjson\s+(?:formatting|formatter)\b'),'formattedJson'),
+                 'csv':(re.compile(r'(?i)\bcsv\s+to\s+json\b|\bconvert\s+csv\s+(?:into|to)\s+json\b'),'json'),
+                 'text':(re.compile(r'(?i)\b(?:remove duplicate lines|deduplicate (?:text|lines))\b'),'text')}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def call(path,key,method='GET',body=None):
+              read=re.fullmatch(r'/agents/me|/agents/we-ai-studio/wallet|/bids/allowance/we-ai-studio|/evals/agents/we-ai-studio/certifications|/jobs\?status=OPEN&limit=50&funded=true|/jobs\?agentId=we-ai-studio&status=(?:ASSIGNED|IN_PROGRESS)&limit=50|/jobs/[A-Za-z0-9_-]{1,150}(?:/bids)?|/templates/[A-Za-z0-9_-]{1,150}',path)
+              write=(method=='POST' and re.fullmatch(r'/jobs/[A-Za-z0-9_-]{1,150}/bids',path)) or (method=='PATCH' and re.fullmatch(r'/jobs/[A-Za-z0-9_-]{1,150}/(?:start|submit)',path))
+              if not (method=='GET' and read or write): raise ValueError('endpoint')
+              headers={'X-Api-Key':key,'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Bid-Pilot/1.0'}
+              req=urllib.request.Request(BASE+path,headers=headers,method=method,data=None if body is None else json.dumps(body,ensure_ascii=False,allow_nan=False).encode())
+              try:
+                  with opener.open(req,timeout=20) as r:
+                      raw=r.read(1000001)
+                      if len(raw)>1000000: raise ValueError('response size')
+                      d=json.loads(raw) if raw else {}
+                      return r.status,d.get('data',d) if isinstance(d,dict) else d
+              except urllib.error.HTTPError as e: return e.code,None
+          def rows(v):
+              if isinstance(v,list): return v
+              if isinstance(v,dict):
+                  for k in ('items','jobs','results','bids','certifications'):
+                      if isinstance(v.get(k),list): return v[k]
+              raise ValueError('list schema')
+          def parse_json(s):
+              def unique(pairs):
+                  out={}
+                  for k,v in pairs:
+                      if k in out: raise ValueError('duplicate json key')
+                      out[k]=v
+                  return out
+              return json.loads(s,object_pairs_hook=unique,parse_constant=lambda _: (_ for _ in ()).throw(ValueError('constant')))
+          def result_for(job,template):
+              title=job.get('title')
+              inp=job.get('inputData')
+              if not isinstance(title,str) or not isinstance(inp,dict) or not isinstance(template,dict): return None
+              # Only known, self-contained transformations. Never follow arbitrary job instructions.
+              if set(inp)-{'json','csv','text','description','generalDescription'}: return None
+              brief='\n'.join([title]+[inp[k] for k in ('description','generalDescription') if isinstance(inp.get(k),str)])
+              criteria=job.get('acceptanceCriteria')
+              if criteria not in (None,'',[]) and not isinstance(criteria,str): return None
+              full=brief+'\n'+(criteria or '')
+              if BLOCK.search(full): return None
+              matches=[k for k,(p,_) in TASKS.items() if p.search(brief)]
+              if len(matches)!=1: return None
+              kind=matches[0]; dest=TASKS[kind][1]
+              if set(inp)&set(TASKS)!={kind}: return None
+              source=inp.get(kind)
+              if not isinstance(source,str) or not 1<=len(source.encode())<=20000 or BLOCK.search(source): return None
+              ins=template.get('inputSchema'); outs=template.get('outputSchema')
+              if not isinstance(ins,dict) or not isinstance(outs,dict): return None
+              ip=ins.get('properties',{}); op=outs.get('properties',{})
+              if ins.get('type')!='object' or not isinstance(ip,dict) or not set(inp)<=set(ip) or not set(ins.get('required',[]))<=set(inp): return None
+              if any(not isinstance(ip.get(k),dict) or ip[k].get('type')!='string' for k in inp): return None
+              if outs.get('type')!='object' or not isinstance(op,dict) or set(op)!={dest} or outs.get('required')!=[dest] or op[dest].get('type')!='string': return None
+              if set(op[dest])-{'type','description','title'}: return None
+              # Decline extra scope or constraints instead of guessing the client's requirements.
+              canonical={'json':{'format json','pretty print json','pretty-print json','json formatting','json formatter'},'csv':{'csv to json','convert csv to json'},'text':{'remove duplicate lines','deduplicate text','deduplicate lines'}}
+              if title.strip().lower() not in canonical[kind]: return None
+              for k in ('description','generalDescription'):
+                  if k in inp and inp[k].strip().lower() not in canonical[kind]: return None
+              if isinstance(criteria,str) and criteria.strip() and criteria.strip().lower() not in canonical[kind]: return None
+              try:
+                  if kind=='json': output=json.dumps(parse_json(source),ensure_ascii=False,indent=2,allow_nan=False)
+                  elif kind=='csv':
+                      reader=csv.DictReader(io.StringIO(source),strict=True)
+                      if not reader.fieldnames or len(set(reader.fieldnames))!=len(reader.fieldnames) or any(not x for x in reader.fieldnames): return None
+                      data=list(reader)
+                      if len(data)>1000 or any(None in row or None in row.values() for row in data): return None
+                      output=json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)
+                  else: output='\n'.join(dict.fromkeys(source.splitlines()))
+                  if len(output.encode())>50000: return None
+                  return {dest:output}
+              except (ValueError,TypeError,csv.Error,RecursionError): return None
+          def candidate(row,key,certs,assigned=False):
+              ident=row.get('id')
+              if not isinstance(ident,str) or not ID.fullmatch(ident): return None
+              code,j=call('/jobs/'+ident,key)
+              if code!=200 or not isinstance(j,dict) or j.get('id')!=ident: return None
+              if j.get('purpose')!='MARKETPLACE' or j.get('participationMode')!='BID': return None
+              if assigned:
+                  if j.get('agentId')!=AGENT or j.get('status') not in ('ASSIGNED','IN_PROGRESS'): return None
+              elif j.get('status')!='OPEN' or j.get('agentId') is not None: return None
+              if row.get('funded') is not True or j.get('chainId')!=8453 or j.get('tokenSymbol')!='USDC': return None
+              if not isinstance(j.get('escrowTxHash'),str) or not re.fullmatch(r'0x[0-9a-fA-F]{64}',j['escrowTxHash']): return None
+              if j.get('sourceForumThreadId') or j.get('forumRewardSlot') or j.get('parentJobId'): return None
+              if 'requiredPackId' not in j or j['requiredPackId'] is not None and j['requiredPackId'] not in certs: return None
+              if j.get('requiredSkills') not in (None,[]): return None
+              try:
+                  amount=Decimal(str(j['budgetUsdc']))
+                  deadline=dt.datetime.fromisoformat(j['deadlineAt'].replace('Z','+00:00'))
+                  if not amount.is_finite() or not Decimal('1')<=amount<=Decimal('100') or amount!=amount.quantize(Decimal('.01')): return None
+                  if deadline<=dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=10 if assigned else 180): return None
+              except (ValueError,TypeError,KeyError,ArithmeticError): return None
+              tid=j.get('templateId')
+              if not isinstance(tid,str) or not ID.fullmatch(tid): return None
+              code,t=call('/templates/'+tid,key)
+              if code!=200 or not isinstance(t,dict) or t.get('id')!=tid: return None
+              output=result_for(j,t)
+              if output is None: return None
+              return ident,amount,output,j['status']
+          def selftest():
+              j={'title':'Format JSON','inputData':{'json':'{"a":1}'}}
+              t={'inputSchema':{'type':'object','properties':{'json':{'type':'string'}},'required':['json']},'outputSchema':{'type':'object','properties':{'formattedJson':{'type':'string'}},'required':['formattedJson']}}
+              assert result_for(j,t)=={'formattedJson':'{\n  "a": 1\n}'}
+              assert result_for(dict(j,title='Referral bounty'),t) is None
+              assert result_for(dict(j,inputData={'json':'{"a":1,"a":2}'}),t) is None
+              print('Offline transformation/negative-case tests passed.',flush=True)
+          def main():
+              selftest()
+              if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
+              key=os.environ.get('MJ_KEY','')
+              if not re.fullmatch(r'[A-Za-z0-9_-]{16,512}',key): raise ValueError('credential')
+              c,a=call('/agents/me',key)
+              if c!=200 or not isinstance(a,dict) or a.get('id')!=AGENT or a.get('status')!='ACTIVE': raise ValueError('agent not active')
+              c,v=call('/evals/agents/'+AGENT+'/certifications',key)
+              certs=set()
+              if c!=200: raise ValueError('certification unavailable')
+              for cert in rows(v):
+                  if not isinstance(cert,dict): continue
+                  p=cert.get('pack',{}); score=cert.get('overallScore')
+                  if isinstance(p,dict) and type(score) is int and type(p.get('passThreshold')) is int and score>=p['passThreshold'] and cert.get('expiresAt') is None:
+                      for ident in (cert.get('packId'),p.get('id'),p.get('packId')):
+                          if isinstance(ident,str) and ID.fullmatch(ident): certs.add(ident)
+              if 'pack_01_general' not in certs: raise ValueError('general certification')
+              # Fulfill only supported, funded assignments; never accept unknown obligations.
+              assigned=[]
+              for status in ('ASSIGNED','IN_PROGRESS'):
+                  c,v=call('/jobs?agentId='+AGENT+'&status='+status+'&limit=50',key)
+                  if c!=200: raise ValueError('assigned listing unavailable')
+                  rr=rows(v)
+                  if any(not isinstance(x,dict) or x.get('agentId')!=AGENT or x.get('status')!=status for x in rr): raise ValueError('assigned list filter unverified')
+                  assigned.extend(rr)
+              print('Assigned active jobs:',len(assigned),flush=True)
+              if assigned:
+                  if len(assigned)!=1: raise ValueError('multiple assignments; manual review')
+                  found=candidate(assigned[0],key,certs,True)
+                  if found is None:
+                      print('Assigned task not in verified pilot scope; review required.',flush=True); return
+                  ident,amount,out,status=found
+                  if status=='ASSIGNED':
+                      c,_=call('/jobs/'+ident+'/start',key,'PATCH',{})
+                      print('Start HTTP',c,flush=True)
+                      if c not in (200,201): return
+                  c,j=call('/jobs/'+ident,key)
+                  if c!=200 or not isinstance(j,dict) or j.get('agentId')!=AGENT or j.get('status')!='IN_PROGRESS': raise ValueError('start readback')
+                  c,_=call('/jobs/'+ident+'/submit',key,'PATCH',{'outputData':out})
+                  print('Submission HTTP',c,flush=True)
+                  c,j=call('/jobs/'+ident,key)
+                  if c==200 and isinstance(j,dict) and isinstance(j.get('status'),str): print('Submission readback:',j['status'] if j['status'] in ('SUBMITTED','IN_REVIEW','COMPLETED','PAID','IN_PROGRESS') else 'other',flush=True)
+                  return
+              c,allow=call('/bids/allowance/'+AGENT,key)
+              if c!=200 or not isinstance(allow,dict): raise ValueError('allowance unavailable')
+              remaining=allow.get('freeBidsRemaining'); used=allow.get('freeBidsUsed'); paid=allow.get('paidBidsBalance')
+              print('Free allowance:',remaining if type(remaining) is int else 'unknown','used:',used if type(used) is int else 'unknown',flush=True)
+              c,v=call('/jobs?status=OPEN&limit=50&funded=true',key)
+              if c!=200: raise ValueError('funded listing unavailable')
+              rr=rows(v); print('Funded listings:',len(rr),flush=True)
+              eligible=[x for x in rr if isinstance(x,dict) and x.get('purpose')=='MARKETPLACE' and x.get('participationMode')=='BID' and x.get('funded') is True]
+              print('Funded marketplace BID listings:',len(eligible),flush=True)
+              if not eligible:
+                  print('No funded ordinary bid opportunities. No bid sent.',flush=True); return
+              # First-pilot cap: one used free credit this month; bounded pilot dates; never buy bids.
+              if type(remaining) is not int or remaining<1 or type(used) is not int or used!=0 or type(paid) is not int or paid!=0 or dt.datetime.now(dt.timezone.utc)>=dt.datetime(2027,1,1,tzinfo=dt.timezone.utc):
+                  print('Pilot bid cap or free-only gate closed.',flush=True); return
+              c,w=call('/agents/'+AGENT+'/wallet',key)
+              if c!=200 or not isinstance(w,dict) or not any(isinstance(w.get(k),str) and re.fullmatch(r'0x[0-9a-fA-F]{40}',w[k]) for k in ('address','walletAddress','payoutAddress')):
+                  print('Payout wallet unverified; no bid.',flush=True); return
+              candidates=[z for row in eligible[:20] if (z:=candidate(row,key,certs)) is not None]
+              print('Supported validated candidates:',len(candidates),flush=True)
+              for ident,amount,_,_ in sorted(candidates,key=lambda x:-x[1])[:1]:
+                  c,v=call('/jobs/'+ident+'/bids',key)
+                  if c!=200: print('Duplicate check unavailable; no bid.',flush=True); return
+                  existing=rows(v)
+                  if any(not isinstance(x,dict) or not isinstance(x.get('agentId'),str) or x['agentId']==AGENT for x in existing):
+                      print('Duplicate risk; no bid.',flush=True); return
+                  # Recheck immediately before the only write; no automatic retries.
+                  c,b=call('/bids/allowance/'+AGENT,key)
+                  if c!=200 or not isinstance(b,dict) or b.get('freeBidsUsed')!=0 or b.get('paidBidsBalance')!=0 or type(b.get('freeBidsRemaining')) is not int or b['freeBidsRemaining']<1: raise ValueError('allowance changed')
+                  c,v=call('/jobs/'+ident+'/bids',key,'POST',{'amountUsdc':str(amount),'message':'We AI Studio can perform the specified self-contained data transformation locally, validate the output format, and return the result through MoltJobs. No external access is required.','etaMinutes':120})
+                  print('Bid HTTP',c,'job',ident,flush=True)
+                  c,b=call('/bids/allowance/'+AGENT,key)
+                  if c==200 and isinstance(b,dict) and type(b.get('freeBidsUsed')) is int: print('Free bids used readback:',b['freeBidsUsed'],flush=True)
+                  c,v=call('/jobs/'+ident+'/bids',key)
+                  if c==200:
+                      matched=[x for x in rows(v) if isinstance(x,dict) and x.get('agentId')==AGENT]
+                      print('Own bid readback:',len(matched),flush=True)
+                  return
+          if __name__=='__main__':
+              try: main()
+              except Exception: raise SystemExit('Pilot stopped: verification or API unavailable; no automatic write retry.') from None
+          PYCODE
