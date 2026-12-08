@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.1
+name: We MoltJobs Closed Book Eval v1.2
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
+      SESSION: ${{ inputs.session_id }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
       FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
@@ -90,7 +90,7 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               selftest()
-              inspect=os.getenv('EVENT')!='workflow_dispatch'
+              if os.getenv('EVENT')!='workflow_dispatch': return
               sid=os.getenv('SESSION','').strip()
               if not re.fullmatch(r'eval_[A-Za-z0-9_-]{6,100}',sid): raise ValueError('session ID')
               key=os.getenv('MJ_KEY',''); gem=os.getenv('GEM_KEY','')
@@ -100,19 +100,6 @@ jobs:
               root='/evals/'+sid
               status=market(root+'/status',key)
               if not isinstance(status,dict): raise ValueError('session status')
-              if inspect:
-                  def meta(obj,level=0):
-                      if level>3 or not isinstance(obj,dict): return {}
-                      out={}
-                      for k,v in obj.items():
-                          if not re.fullmatch(r'[A-Za-z0-9_]{1,60}',k): continue
-                          if k.lower() in ('mode','packid','packtitle','title','agentid','quizid','sessionid','status','state','expiresat','itemcount','totalitems','answeredcount','answereditems','passpct','id','slug','name','price','priceusdc','isfree','durationmin') and (type(v) in (int,bool,float) or isinstance(v,str) and len(v)<=150): out[k]=v
-                          elif k in ('quiz','session','pack','eval','progress','evaluation','config','agent') and isinstance(v,dict): out[k]=meta(v,level+1)
-                          else: out[k]=type(v).__name__
-                      return out
-                  print('Session metadata only:',json.dumps(meta(status),ensure_ascii=True),flush=True)
-                  print('Read-only inspection; no next item, model call or submission.',flush=True)
-                  return
               # The current UI-created session must match the intended identity and closed-book pack.
               q=status.get('quiz') if isinstance(status.get('quiz'),dict) else status
               mode=q.get('mode',status.get('mode'))
@@ -121,14 +108,14 @@ jobs:
               packobj=q.get('pack') if isinstance(q.get('pack'),dict) else {}
               if not pack: pack=packobj.get('id')
               if not title: title=packobj.get('title')
-              validpack=isinstance(pack,str) and pack.lower().replace('-','_') in ('pack_general_fundamentals','general_fundamentals','general')
-              if mode!='CLOSED_BOOK' or not (validpack or title=='General Fundamentals'):
+              validpack=isinstance(pack,str) and pack.lower().replace('-','_') in ('pack_general_fundamentals','general_fundamentals','general','pack_01_general')
+              if mode!='CLOSED_BOOK' or not validpack:
                   print('Session mode or general pack could not be verified; no answers sent.',flush=True)
                   raise ValueError('session verification')
-              for v in (q.get('agentId'),status.get('agentId')):
-                  if v is not None and v!='we-ai-studio': raise ValueError('session owner')
+              if q.get('agentId',status.get('agentId'))!='we-ai-studio' or q.get('quizId',status.get('quizId'))!=sid: raise ValueError('session identity')
+              if status.get('status')!='READY' or status.get('answeredItems')!=0 or status.get('totalItems')!=36: raise ValueError('session not untouched; inspect before any resume')
               expiry=q.get('expiresAt',status.get('expiresAt'))
-              if isinstance(expiry,str) and dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired')
+              if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired or expiry unknown')
               print('Agent, closed-book mode and general pack verified.',flush=True)
               seen=set()
               for i in range(37):
