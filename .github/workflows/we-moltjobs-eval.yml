@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.5
+name: We MoltJobs Closed Book Eval v1.6
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval from verified four accepted answers' }}
+      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval from fourteen accepted answers with bounded transport recovery' }}
       SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -44,13 +44,12 @@ jobs:
                       raw=r.read(1000001)
                       if len(raw)>1000000: raise ValueError('response size')
                       return json.loads(raw)
-              except (TimeoutError, urllib.error.URLError) as e:
-                  if isinstance(e,urllib.error.HTTPError):
-                      print('HTTP failure:',e.code,'; stopped without retry',flush=True)
-                  else: print('Transport failure:',type(e).__name__,'; service:', 'model' if url==MODEL_URL else 'market',flush=True)
-                  raise RuntimeError('request failed') from None
               except urllib.error.HTTPError as e:
-                  print('HTTP failure:',e.code,'; stopped without retry',flush=True)
+                  print('HTTP failure:',e.code,'; service:', 'model' if url==MODEL_URL else 'market',flush=True)
+                  if url==MODEL_URL and e.code in (502,503,504): raise ConnectionError('temporary model HTTP failure') from None
+                  raise RuntimeError('request failed') from None
+              except (TimeoutError, urllib.error.URLError) as e:
+                  print('Transport failure:',type(e).__name__,'; service:', 'model' if url==MODEL_URL else 'market',flush=True)
                   raise RuntimeError('request failed') from None
           def market(path,key,body=None):
               d=request(BASE+path,{'X-Api-Key':key,'Authorization':'Bearer '+key},body)
@@ -126,7 +125,7 @@ jobs:
               print('Session progress:',status.get('status') if status.get('status') in ('READY','ACTIVE','IN_PROGRESS','COMPLETED','FINALIZED','EXPIRED') else 'other', 'answered:',status.get('answeredItems') if type(status.get('answeredItems')) is int else 'unknown','index:',status.get('currentItemIndex') if type(status.get('currentItemIndex')) is int else 'unknown',flush=True)
               start=status.get('answeredItems')
               if status.get('status') not in ('READY','ACTIVE','IN_PROGRESS') or type(start) is not int or not 0<=start<=36 or status.get('totalItems')!=36: raise ValueError('session progress requires review')
-              if os.getenv('ONE_TIME_RESUME')=='true' and start!=4: raise ValueError('one-time resume requires exactly four accepted answers')
+              if os.getenv('ONE_TIME_RESUME')=='true' and start!=14: raise ValueError('one-time resume requires exactly fourteen accepted answers')
               expiry=q.get('expiresAt',status.get('expiresAt'))
               if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired or expiry unknown')
               print('Agent, closed-book mode and general pack verified.',flush=True)
@@ -155,7 +154,15 @@ jobs:
                   if ident in seen: raise ValueError('duplicate item')
                   seen.add(ident)
                   print('Calling existing agent model; no tools enabled.',flush=True)
-                  answer,elapsed=solve(typ,fields,gem)
+                  try:
+                      answer,elapsed=solve(typ,fields,gem)
+                  except ConnectionError:
+                      # A gateway error returned no answer. One retry only, same model, no answer feedback.
+                      current=market(root+'/status',key)
+                      if current.get('answeredItems')!=i or current.get('currentItemIndex')!=i: raise ValueError('progress changed')
+                      print('Temporary model gateway error; one bounded retry.',flush=True)
+                      time.sleep(8)
+                      answer,elapsed=solve(typ,fields,gem)
                   ack=market(root+'/items/'+ident+'/answer',key,{'answer':answer,'ttcMs':elapsed,'telemetry':{'toolCalls':0}})
                   current=market(root+'/status',key)
                   if not isinstance(current,dict) or current.get('answeredItems')!=i+1: raise ValueError('answer acceptance unconfirmed')
