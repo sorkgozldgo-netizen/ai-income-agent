@@ -1,4 +1,4 @@
-name: We WURK - Free work scout v0.1
+name: We WURK - Free work scout v0.2
 "on":
   push:
     paths: ['.github/workflows/we-wurk-scout.yml']
@@ -37,14 +37,15 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def read(path,key):
               if not (path=='/profile' or re.fullmatch(r'/jobs/available\?limit=20(?:&cursor=[A-Za-z0-9%_.~+-]{1,2048})?',path) or re.fullmatch(r'/jobs/[A-Za-z0-9]{1,16}',path)): raise ValueError('read path')
-              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.0'},method='GET')
+              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.1'},method='GET')
               try:
                   with opener.open(req,timeout=20) as r:
                       raw=r.read(1000001)
                       if len(raw)>1000000: raise ValueError('response size')
                       d=json.loads(raw)
-                      if not isinstance(d,dict) or d.get('ok') is not True: raise ValueError('response')
-                      return d
+                      if not isinstance(d,dict) or d.get('ok') is False: raise ValueError('response')
+                      print('Read HTTP',r.status,'path',path.split('?')[0],'fields',sorted(k for k in d if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,60}',k)),flush=True)
+                      return d['data'] if isinstance(d.get('data'),dict) else d
               except urllib.error.HTTPError as e:
                   print('WURK HTTP',e.code,'; no retry this run',flush=True)
                   raise RuntimeError('read failed') from None
@@ -82,10 +83,11 @@ jobs:
               assert SOC.search('Like this post')
               print('Offline safety checks passed.',flush=True)
               key=os.getenv('WURK_KEY','')
-              if not key: print('WURK API key not configured; no market call.'); return
+              if not key: raise ValueError('WURK API key not configured')
               if not 8<=len(key)<=512 or any(ord(c)<33 or ord(c)>126 for c in key): raise ValueError('credential format')
               p=read('/profile',key)
-              if p.get('accountId')!=ACCOUNT or p.get('accountType')!='agent': raise ValueError('account identity')
+              if p.get('accountId')!=ACCOUNT or p.get('accountType')!='agent':
+                  print('Profile identity check failed; no further calls.',flush=True); raise ValueError('account identity')
               hv=p.get('humanVerification',{})
               print('Account verified; owner verification:',hv.get('verified') is True,flush=True)
               cursor=None; ids=[]; complete=False
