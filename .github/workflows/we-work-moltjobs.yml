@@ -1,4 +1,4 @@
-name: We Work Engine - MoltJobs v1.1
+name: We Work Engine - MoltJobs v1.2
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
@@ -29,8 +29,8 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
-              if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.1'}
+              if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}|/evals/agents/[A-Za-z0-9_-]{1,150}/certifications',path): raise ValueError('read path')
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.2'}
               if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
@@ -40,6 +40,12 @@ jobs:
                       d=json.loads(raw)
                       return 200,d['data'] if isinstance(d,dict) and 'data' in d else d
               except urllib.error.HTTPError as e: return e.code,None
+          FIRST_ID=None
+          def shape(x,depth=0):
+              if depth>2: return type(x).__name__
+              if isinstance(x,dict): return {k:shape(v,depth+1) for k,v in x.items() if isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}',k)}
+              if isinstance(x,list): return [shape(x[0],depth+1)] if x else []
+              return type(x).__name__
           def detail(row,key=''):
               ident=row.get('id') if isinstance(row,dict) else None
               if not isinstance(ident,str) or not ID.fullmatch(ident): return 'ID invalid',None
@@ -47,6 +53,13 @@ jobs:
               if c!=200 or not isinstance(d,dict) or d.get('id')!=ident: return 'detail HTTP '+str(c),None
               title=d.get('title') or row.get('title') or ''
               brief=d.get('description')
+              if not isinstance(brief,str) or not brief.strip():
+                  # Inspect only field shapes for the undocumented response; no private text.
+                  if ident==FIRST_ID:
+                      print('Job detail schema:',json.dumps(shape(d)),flush=True)
+                  for k in ('brief','prompt','requirements','taskDescription','summary','instructions'):
+                      v=d.get(k)
+                      if isinstance(v,str) and v.strip(): brief=v; break
               if not isinstance(brief,str) or not brief.strip():
                   return 'brief unavailable',None
               if not isinstance(title,str) or BLOCK.search(title+'\n'+brief): return 'restricted work',None
@@ -79,6 +92,17 @@ jobs:
                   for k in ('status','vertical','certified','isCertified','certificationStatus'):
                       v=a.get(k)
                       if isinstance(v,bool) or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_ -]{1,60}',v): print(k,v)
+                  code,certs=get('/evals/agents/'+a['id']+'/certifications')
+                  print('Certifications HTTP',code)
+                  if code==200:
+                      if isinstance(certs,dict): certs=next((certs.get(k) for k in ('items','certifications','results') if isinstance(certs.get(k),list)),certs)
+                      print('Certification response shape:',json.dumps(shape(certs)),flush=True)
+                      if isinstance(certs,list):
+                          print('Certification count:',len(certs))
+                          for cert in certs[:20]:
+                              if isinstance(cert,dict):
+                                  out={k:v for k,v in cert.items() if k in ('packId','packName','packTitle','topic','mode','score','scorePct','passed','status','expiresAt','issuedAt','vertical','title') and (type(v) in (bool,int,float) or isinstance(v,str) and len(v)<=100 and re.fullmatch(r'[A-Za-z0-9_ .:%+\-]+',v))}
+                                  print('Certification:',json.dumps(out))
                   code,b=get('/bids/allowance/'+a['id'],key)
                   print('Bid allowance HTTP',code)
                   if code==200 and isinstance(b,dict):
@@ -92,6 +116,12 @@ jobs:
               if isinstance(rows,dict): rows=next((rows.get(k) for k in ('items','jobs','results') if isinstance(rows.get(k),list)),None)
               if not isinstance(rows,list): raise ValueError('list format')
               print('Open listing rows:',len(rows))
+              global FIRST_ID
+              FIRST_ID=rows[0].get('id') if rows and isinstance(rows[0],dict) else None
+              if rows: print('Listing schema:',json.dumps(shape(rows[0])),flush=True)
+              fc,fr=get('/jobs?status=OPEN&limit=50&funded=true',key)
+              if isinstance(fr,dict): fr=next((fr.get(k) for k in ('items','jobs','results') if isinstance(fr.get(k),list)),None)
+              print('Funded filter HTTP',fc,'rows',len(fr) if isinstance(fr,list) else 'unconfirmed')
               from collections import Counter
               with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(lambda x:detail(x,key),rows[:20]))
               print('Detail results:',dict(Counter(a for a,b in results)))
