@@ -24,6 +24,8 @@ Base URL: `https://ai-income-seller.slrkgozldgo.workers.dev`
 
 Check current [payment readiness](https://ai-income-seller.slrkgozldgo.workers.dev/health/mainnet), [data utility status](https://ai-income-seller.slrkgozldgo.workers.dev/health/products), [finance utility status](https://ai-income-seller.slrkgozldgo.workers.dev/health/finance), and [lab utility status](https://ai-income-seller.slrkgozldgo.workers.dev/health/lab) before integrating. Catalog registration is not an availability guarantee. Text Statistics has a [free fixed-sample preview](https://we-product-lab.slrkgozldgo.workers.dev/preview/text-stats); paid availability depends on activation status.
 
+**Developer resources:** [Practical AI agent integration guide](docs/ai-agent-api-guide.md) · [Product configuration status](docs/product-status.md)
+
 ## Quick start — free, no wallet required
 
 Format sample JSON:
