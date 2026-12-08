@@ -1,4 +1,4 @@
-name: We Marketing v0.1
+name: We Marketing v0.3
 "on":
   workflow_dispatch:
     inputs:
@@ -40,7 +40,7 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def request(url,headers=None,body=None,method='GET'):
-              h={'Accept':'application/json','User-Agent':'We-Marketing/0.1'}
+              h={'Accept':'application/json','User-Agent':'We-Marketing/0.3'}
               h.update(headers or {})
               if body is not None: h['Content-Type']='application/json'
               req=urllib.request.Request(url,headers=h,method=method,data=None if body is None else json.dumps(body).encode())
@@ -138,7 +138,7 @@ jobs:
               mode=os.getenv('MODE','inspect')
               if mode not in ('inspect','publish'): raise ValueError('mode')
               stamp=dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')
-              lines=['We Marketing v0.1 | 상품 홍보 및 유입 확인',stamp,'모드: '+mode]
+              lines=['We Marketing v0.3 | 상품 홍보 및 유입 확인',stamp,'모드: '+mode]
               failure=False
               try:
                   rows=inspect()
@@ -147,7 +147,7 @@ jobs:
                   lines+=['검증 또는 게시 미확인 HTTP '+str(e.code)+' / 추가 게시 중단']; failure=True
               except Exception:
                   lines+=['검증 또는 게시 미확인 / 추가 게시 중단']; failure=True
-              lines+=['',traffic('views'),traffic('clones'),'공개 가이드: https://github.com/'+REPO+'/blob/main/docs/ai-agent-api-guide.md','[외부 채널 후보] DEV Community 개발자 가이드 / X 활용 예제 (게시 권한·정책 검토 전 자동 게시 금지)','AI 호출·광고비·결제·송금·DM 없음. 실제 고객 전환·매출은 Revenue Tracker 별도 확인.']
+              lines+=['',traffic('views'),traffic('clones'),'공개 가이드: https://github.com/'+REPO+'/blob/main/docs/ai-agent-api-guide.md','[외부 채널] DEV AI 상업 홍보 금지로 공개 보류 / X 권한·정책 미검증 / Agent402 무료 판매 등록 후보 (We Sales에서 발견 규격 조사, 미등록)','AI 호출·광고비·결제·송금·DM 없음. 실제 고객 전환·매출은 Revenue Tracker 별도 확인.']
               notify('\n'.join(lines))
               if failure: raise SystemExit('Marketing check incomplete')
           if __name__=='__main__':
