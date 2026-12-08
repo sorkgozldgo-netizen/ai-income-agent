@@ -1,8 +1,10 @@
-name: We Work Engine - MoltJobs v1.3
+name: We Work Engine - MoltJobs v1.4
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
   workflow_dispatch:
+  schedule:
+    - cron: '13,43 * * * *'
 permissions: {}
 concurrency:
   group: we-work-moltjobs
@@ -30,7 +32,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
               if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}|/evals/agents/[A-Za-z0-9_-]{1,150}/certifications',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.3'}
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.4'}
               if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
@@ -68,7 +70,12 @@ jobs:
                       if isinstance(v,str) and v.strip(): brief=v; break
               if not isinstance(brief,str) or not brief.strip():
                   return 'brief unavailable',None
-              if not isinstance(title,str) or BLOCK.search(title+'\n'+brief): return 'restricted work',None
+              if not isinstance(title,str): return 'title invalid',None
+              blocked=BLOCK.search(title+'\n'+brief)
+              if blocked:
+                  # Never emit raw third-party descriptions or identity data.
+                  reason=blocked.group(0).lower()
+                  return 'restricted: '+reason,None
               if not KIND.search(title+'\n'+brief): return 'outside review scope',None
               if str(d.get('status','')).upper()!='OPEN': return 'status unconfirmed',None
               try:
