@@ -1,0 +1,156 @@
+name: We Marketing v0.1
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'inspect: read-only / publish: update owned GitHub status page only'
+        type: choice
+        options: [inspect, publish]
+        default: inspect
+  schedule:
+    - cron: '47 2 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: we-marketing
+  cancel-in-progress: false
+jobs:
+  marketing:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.WE_MARKETING_ENABLED != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      MODE: ${{ github.event_name == 'schedule' && 'publish' || inputs.mode || 'inspect' }}
+      GH_TOKEN: ${{ github.token }}
+      TG_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
+      TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - name: Verify public product information and update owned catalog
+        run: |
+          python3 - <<'PYCODE'
+          import os, json, re, base64, sys, datetime as dt, urllib.request, urllib.error
+          from decimal import Decimal
+          REPO='sorkgozldgo-netizen/ai-income-agent'
+          ORIGIN='https://ai-income-seller.slrkgozldgo.workers.dev'
+          PREVIEW='https://we-product-lab.slrkgozldgo.workers.dev'
+          GH='https://api.github.com/repos/'+REPO
+          TARGET='docs/product-status.md'
+          GROUPS={'/health/products':{'/v1/csv-to-json':'0.01','/v1/text-deduplicate':'0.01'},'/health/finance':{'/v1/rsi':'0.03','/v1/moving-average':'0.03','/v1/volatility':'0.03','/v1/technical-analysis':'0.05'},'/health/lab':{'/v1/json-shape':'0.01','/v1/json-flatten':'0.01','/v1/text-stats':'0.01'}}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,headers=None,body=None,method='GET'):
+              h={'Accept':'application/json','User-Agent':'We-Marketing/0.1'}
+              h.update(headers or {})
+              if body is not None: h['Content-Type']='application/json'
+              req=urllib.request.Request(url,headers=h,method=method,data=None if body is None else json.dumps(body).encode())
+              with opener.open(req,timeout=15) as r:
+                  raw=r.read(1000001)
+                  if len(raw)>1000000: raise ValueError('response limit')
+                  return json.loads(raw)
+          def gh(path,body=None,method='GET'):
+              if path not in ('/contents/'+TARGET+'?ref=main','/contents/'+TARGET,'/traffic/views','/traffic/clones'):
+                  raise ValueError('path')
+              return request(GH+path,{'Authorization':'Bearer '+os.environ['GH_TOKEN'],'X-GitHub-Api-Version':'2022-11-28'},body,method)
+          def validate_group(data,expected):
+              if not isinstance(data,dict) or data.get('ok') is not True or data.get('settlementAttempted') is not False: raise ValueError('health')
+              rows=data.get('services')
+              if not isinstance(rows,list) or len(rows)!=len(expected): raise ValueError('catalog size')
+              result={}
+              for x in rows:
+                  p=x.get('path')
+                  if p not in expected or p in result or x.get('id')!=p.rsplit('/',1)[1] or type(x.get('enabled')) is not bool or Decimal(str(x.get('priceUsdc')))!=Decimal(expected[p]):
+                      raise ValueError('catalog row')
+                  result[p]=(expected[p],x['enabled'])
+              return result
+          def inspect():
+              d=request(ORIGIN+'/health/mainnet')
+              if d.get('settlementAttempted') is not False or d.get('network')!='eip155:8453' or str(d.get('asset','')).lower()!='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': raise ValueError('mainnet identity')
+              flags=('ok','recipientMatches','ordersDbReady','freeCreditsAvailable','payaiSupported','mainnetPaymentsEnabled','ready')
+              ready=all(d.get(k) is True for k in flags)
+              if not ready: raise ValueError('mainnet not ready; public update blocked')
+              rows={'/v1/json-format':('0.01',True)}
+              for path,expected in GROUPS.items(): rows.update(validate_group(request(ORIGIN+path),expected))
+              sample=request(PREVIEW+'/preview/json-flatten')
+              expected=[{'pointer':'/name','value':'We'},{'pointer':'/items/0','value':1},{'pointer':'/items/1','value':True}]
+              if sample.get('previewOnly') is not True or sample.get('paymentsEnabled') is not False or sample.get('productId')!='json-flatten' or sample.get('input')!={'data':{'name':'We','items':[1,True]}} or sample.get('result')!={'entries':expected,'format':'RFC 6901 JSON Pointer'}: raise ValueError('preview')
+              return rows
+          def render(rows):
+              lines=['# We AI Studio — configured product status','','Generated by We Marketing when product configuration changes. This is a configuration snapshot, not an uptime SLA, directory listing confirmation or proof of completed payments. Check [live health]('+ORIGIN+'/health/mainnet) before use.','','| API path | Advertised USDC/request | Configured state |','|---|---:|---|']
+              for p,(price,enabled) in rows.items(): lines.append('| '+p+' | '+price+' | '+('Enabled' if enabled else 'Not enabled')+' |')
+              lines+=['','[Free example](https://we-product-lab.slrkgozldgo.workers.dev/preview/json-flatten) · [API integration guide](ai-agent-api-guide.md) · [Full catalog](../README.md)','','No payment or settlement is performed by the marketing check.']
+              return '\n'.join(lines)+'\n'
+          def traffic(kind):
+              try:
+                  d=gh('/traffic/'+kind)
+                  a,b=d.get('count'),d.get('uniques')
+                  if type(a) is not int or type(b) is not int or not 0<=b<=a: raise ValueError('schema')
+                  return f'{kind}: 최근 14일 {a}회 / 순 {b} (구매 전환 아님)'
+              except Exception: return kind+': 조회 불가 (0으로 집계 안 함)'
+          def publish(content,mode):
+              try:
+                  d=gh('/contents/'+TARGET+'?ref=main')
+                  if d.get('type')!='file' or d.get('encoding')!='base64' or not re.fullmatch(r'[a-f0-9]{40}',d.get('sha','')): raise ValueError('existing file')
+                  if base64.b64decode(d['content']).decode()==content: return '공개 상태 페이지 변경 없음'
+                  sha=d['sha']
+              except urllib.error.HTTPError as e:
+                  if e.code!=404: raise
+                  sha=None
+              if mode=='inspect': return '공개 상태 페이지 업데이트 후보 / inspect 쓰기 없음'
+              body={'message':'Refresh We AI Studio product configuration snapshot','content':base64.b64encode(content.encode()).decode(),'branch':'main'}
+              if sha: body['sha']=sha
+              result=gh('/contents/'+TARGET,body,'PUT')
+              if not re.fullmatch(r'[a-f0-9]{40}',result.get('commit',{}).get('sha','')): raise ValueError('commit response')
+              verified=gh('/contents/'+TARGET+'?ref=main')
+              if base64.b64decode(verified['content']).decode()!=content: raise ValueError('commit verification')
+              return '공개 상태 페이지 게시 및 재조회 확인'
+          def notify(msg):
+              token=os.getenv('TG_TOKEN',''); chat=os.getenv('TG_CHAT','')
+              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not chat.isdigit(): raise ValueError('telegram configuration')
+              root='https://api.telegram.org/bot'+token
+              c=request(root+'/getChat',body={'chat_id':chat},method='POST')
+              if c.get('ok') is not True or c.get('result',{}).get('type')!='private' or str(c['result'].get('id'))!=chat: raise ValueError('private chat')
+              if request(root+'/sendMessage',body={'chat_id':chat,'text':msg[:3500],'link_preview_options':{'is_disabled':True}},method='POST').get('ok') is not True: raise ValueError('telegram send')
+          def selftest():
+              p='/v1/json-shape'; exp={p:'0.01'}
+              x={'path':p,'id':'json-shape','enabled':True,'priceUsdc':'0.01'}
+              d={'ok':True,'settlementAttempted':False,'services':[x]}
+              assert validate_group(d,exp)=={p:('0.01',True)}
+              assert validate_group({**d,'services':[{**x,'enabled':False}]},exp)[p][1] is False
+              for bad in ({**d,'settlementAttempted':True},{**d,'services':[x,x]},{**d,'services':[{**x,'priceUsdc':'0.02'}]},{**d,'services':[{**x,'enabled':1}]}):
+                  try: validate_group(bad,exp)
+                  except (ValueError,TypeError): pass
+                  else: raise AssertionError('invalid health accepted')
+              s=render({p:('0.01',True),'/v1/text-stats':('0.01',False)})
+              assert '| /v1/json-shape | 0.01 | Enabled |' in s and '| /v1/text-stats | 0.01 | Not enabled |' in s and 'proof of completed payments' in s
+              global gh
+              original=gh; calls=[]
+              try:
+                  gh=lambda path,body=None,method='GET': (calls.append(method) or {'type':'file','encoding':'base64','sha':'a'*40,'content':base64.b64encode(s.encode()).decode()})
+                  assert '변경 없음' in publish(s,'publish') and calls==['GET']
+                  calls.clear()
+                  assert 'inspect 쓰기 없음' in publish(s+'x','inspect') and calls==['GET']
+              finally: gh=original
+          def main():
+              selftest()
+              if '--offline-test' in sys.argv: print('Offline checks passed'); return
+              if os.getenv('GITHUB_REPOSITORY')!=REPO or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repo/ref')
+              mode=os.getenv('MODE','inspect')
+              if mode not in ('inspect','publish'): raise ValueError('mode')
+              stamp=dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M KST')
+              lines=['We Marketing v0.1 | 상품 홍보 및 유입 확인',stamp,'모드: '+mode]
+              failure=False
+              try:
+                  rows=inspect()
+                  lines+=['설정상 활성 상품: '+str(sum(enabled for price,enabled in rows.values()))+'/'+str(len(rows))+'개','무료 JSON Flatten 예제 확인','GitHub: '+publish(render(rows),mode)]
+              except urllib.error.HTTPError as e:
+                  lines+=['검증 또는 게시 미확인 HTTP '+str(e.code)+' / 추가 게시 중단']; failure=True
+              except Exception:
+                  lines+=['검증 또는 게시 미확인 / 추가 게시 중단']; failure=True
+              lines+=['',traffic('views'),traffic('clones'),'공개 가이드: https://github.com/'+REPO+'/blob/main/docs/ai-agent-api-guide.md','[외부 채널 후보] DEV Community 개발자 가이드 / X 활용 예제 (게시 권한·정책 검토 전 자동 게시 금지)','AI 호출·광고비·결제·송금·DM 없음. 실제 고객 전환·매출은 Revenue Tracker 별도 확인.']
+              notify('\n'.join(lines))
+              if failure: raise SystemExit('Marketing check incomplete')
+          if __name__=='__main__':
+              try: main()
+              except Exception: raise SystemExit('Marketing execution failed; no automatic retry') from None
+          PYCODE
