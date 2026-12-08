@@ -1,4 +1,4 @@
-name: We Work Engine - MoltJobs v1.4
+name: We Work Engine - MoltJobs v1.5
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
@@ -26,13 +26,13 @@ jobs:
           BASE='https://api.moltjobs.io/v1'
           ID=re.compile(r'[A-Za-z0-9_-]{1,150}\Z')
           KIND=re.compile(r'\b(?:research|report|analysis|code review|documentation|translation|translate|proofread|summary|summariz\w*|writing|csv|json|data clean\w*|software test\w*|spreadsheet|web development|design)\b',re.I)
-          BLOCK=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:not allowed|prohibited|forbidden)|private key|seed phrase|upfront fee|deposit required|buy tokens|followers|referral|password|credentials|captcha|personal data)\b',re.I)
+          BLOCK=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:not allowed|prohibited|forbidden)|private key|seed phrase|upfront fee|deposit required|buy tokens|followers|password|credentials|captcha|personal data)\b',re.I)
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
               if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}|/evals/agents/[A-Za-z0-9_-]{1,150}/certifications',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.4'}
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.5'}
               if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
@@ -43,6 +43,12 @@ jobs:
                       return 200,d['data'] if isinstance(d,dict) and 'data' in d else d
               except urllib.error.HTTPError as e: return e.code,None
           FIRST_ID=None
+          from collections import Counter
+          MODES=Counter()
+          PURPOSES=Counter()
+          REF_REVIEW=re.compile(r'\b(?:referr(?:al|als|er)|invite|recruit|sign[- ]?up)\b',re.I)
+          REF_ANALYSIS=re.compile(r'\b(?:research|analysis|analy[sz]e|audit|compare|summari[sz]e|report|documentation|content writing|translation)\b',re.I)
+          REF_ACTION=re.compile(r'\b(?:recruit|invite|refer|bring|onboard|sign\s+up|get\s+users|referral\s+(?:code|link|reward|bounty))\b',re.I)
           FUNDED_IDS=set()
           CERT_PACKS=set()
           def shape(x,depth=0):
@@ -71,6 +77,15 @@ jobs:
               if not isinstance(brief,str) or not brief.strip():
                   return 'brief unavailable',None
               if not isinstance(title,str): return 'title invalid',None
+              mode=d.get('participationMode')
+              purpose=d.get('purpose')
+              mode=mode if isinstance(mode,str) and re.fullmatch(r'[A-Z_]{1,40}',mode) else 'unknown'
+              purpose=purpose if isinstance(purpose,str) and re.fullmatch(r'[A-Z_]{1,40}',purpose) else 'unknown'
+              MODES[mode]+=1; PURPOSES[purpose]+=1
+              if mode!='BID': return 'not a bid job: '+mode,None
+              if purpose!='TASK': return 'non-task purpose: '+purpose,None
+              if REF_REVIEW.search(title+'\n'+brief) and (not REF_ANALYSIS.search(title+'\n'+brief) or REF_ACTION.search(title+'\n'+brief)):
+                  return 'referral activity requires separate review',None
               blocked=BLOCK.search(title+'\n'+brief)
               if blocked:
                   # Never emit raw third-party descriptions or identity data.
@@ -152,6 +167,8 @@ jobs:
               print('Matched funded IDs:',len(FUNDED_IDS))
               from collections import Counter
               with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(lambda x:detail(x,key),rows[:20]))
+              print('Participation modes:',dict(MODES))
+              print('Job purposes:',dict(PURPOSES))
               print('Detail results:',dict(Counter(a for a,b in results)))
               for _,entry in sorted((x for x in results if x[1]),key=lambda x:-x[1][1])[:5]:
                   ident,price,cert,mode=entry
