@@ -1,4 +1,4 @@
-name: We Controller v0.3 - Dedicated Bot
+name: We Controller v0.4 - Owner Control
 "on":
   push:
     paths: ['.github/workflows/controller.yml']
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   controller:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     env:
       GH_TOKEN: ${{ github.token }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
@@ -25,13 +25,36 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, json, time, re, urllib.request, urllib.error
+          from concurrent.futures import ThreadPoolExecutor
 
           token = os.environ['TELEGRAM_BOT_TOKEN']
           chat = os.environ['TELEGRAM_CHAT_ID'].strip()
           repo = os.environ['GITHUB_REPOSITORY']
           base = 'https://api.github.com/repos/' + repo + '/actions/workflows/'
           link = 'https://github.com/' + repo + '/actions/workflows/'
-          files = ('we-core.yml',)
+          CONTROL = {
+              '회의':'we-communication.yml',
+              '코어':'we-core.yml',
+              '몰트잡스입찰':'we-moltjobs-bid-pilot.yml',
+              '태스크마켓제출':'we-auto-submit.yml',
+              '전략':'we-strategy.yml',
+              '자동복구':'we-recovery.yml',
+              '주문':'we-order.yml',
+              '상품등록':'we-revenue-engine.yml',
+              '미리보기배포':'we-auto-publisher.yml',
+              '홍보':'we-marketing.yml',
+              '외부글초안':'we-marketing-dev.yml',
+              '업무초안':'worker.yml',
+              '태스크마켓초안':'taskmarket-draft.yml',
+              '납품파일':'we-delivery.yml',
+              '상품연구':'we-product-lab.yml',
+              '시험':'we-moltjobs-eval.yml',
+              '학습':'we-learning.yml',
+              '기억':'we-memory.yml',
+          }
+          files=tuple(CONTROL.values())
+          if repo!='sorkgozldgo-netizen/ai-income-agent' or os.environ.get('GITHUB_REF')!='refs/heads/main':
+              raise SystemExit('Unexpected repository/ref')
           if not token or not chat.isdigit():
               raise SystemExit('Telegram secrets missing or invalid')
 
@@ -59,25 +82,31 @@ jobs:
                   'link_preview_options':{'is_disabled':True}})
 
           def gh(file, suffix='', method='GET', data=None):
-              if file not in files:
-                  raise ValueError('Unknown workflow')
+              if file not in files or (method,suffix) not in {('GET',''),('GET','/runs?per_page=5'),('GET','/runs?per_page=20'),('GET','/runs?per_page=100'),('PUT','/disable'),('PUT','/enable'),('POST','/dispatches')}:
+                  raise ValueError('Unknown workflow operation')
               return api(base + file + suffix,
                   {'Authorization':'Bearer ' + os.environ['GH_TOKEN'],
                    'Accept':'application/vnd.github+json',
                    'Content-Type':'application/json',
                    'User-Agent':'We-Controller'}, data, method)
 
-          menu = ('We | 전용 지휘센터 v0.3\n'
+          menu = ('We | 전용 지휘센터 v0.4\n'
                   '/업무 목표 또는 /we 목표 - AI 업무 초안\n'
                   '/we_test 또는 /테스트 - AI 호출 없는 연결 검사\n'
                   '/상태 또는 /we_status - We 실행 상태\n'
                   '/직원 - 담당자 목록\n'
+                  '/회의상태 /회의실행 /회의중지 /회의재개\n'
+                  '/긴급중지 - 지정된 실행형 AI 업무 중지\n'
+                  '/통제상태 - 중지 대상 상태 조회\n'
+                  '/재개 모듈명 - 지정한 모듈 하나만 재개\n'
                   '/도움말 또는 /start - 메뉴\n'
                   '목표는 공개 GitHub 실행 입력에 남을 수 있습니다. 개인정보·비밀 입력 금지.\n'
-                  '명령 확인 약 10분 간격(지연 가능). 결제·제출·배포 없음.')
+                  '명령 확인 약 10분 간격(지연 가능). 지정 모듈 제어만. 이미 실행된 외부 작업은 취소되지 않음.')
           aliases = {'/업무':'/we','/테스트':'/we_test','/상태':'/we_status',
                      '/status':'/we_status','/we상태':'/we_status',
-                     '/직원':'/staff','/도움말':'/help','/start':'/help'}
+                     '/직원':'/staff','/도움말':'/help','/start':'/help',
+                     '/회의상태':'/meeting_status','/회의실행':'/meeting_run','/회의중지':'/meeting_stop','/회의재개':'/meeting_resume',
+                     '/긴급중지':'/emergency_stop','/통제상태':'/control_status','/재개':'/resume_module'}
 
           def parse(text):
               parts=text.strip().split(maxsplit=1)
@@ -117,7 +146,106 @@ jobs:
               gh('we-core.yml','/dispatches','POST',{'ref':'main','inputs':{'goal':goal,'mode':mode}})
               return ('We '+('실제 업무' if mode=='live' else '모의 테스트')+' 실행 요청 접수. 결과 알림에서 성공 여부를 확인하세요.\n'+link+'we-core.yml')
 
+          def state(file):
+              d=gh(file)
+              if d.get('path')!='.github/workflows/'+file or not isinstance(d.get('state'),str): raise ValueError('workflow identity/state')
+              return d['state']
+
+          def live_runs(file):
+              d=gh(file,'/runs?per_page=100')
+              rows=d.get('workflow_runs')
+              if not isinstance(rows,list): raise ValueError('run list')
+              active=[]
+              for r in rows:
+                  if not isinstance(r,dict) or type(r.get('id')) is not int or not isinstance(r.get('status'),str): raise ValueError('run identity')
+                  if r['status']!='completed':
+                      if str(r.get('path','')).split('@')[0]!='.github/workflows/'+file: raise ValueError('run path')
+                      active.append(r['id'])
+              # The latest 100 runs are a bounded observation, not a complete history.
+              return active
+
+          def cancel_run(ident):
+              if type(ident) is not int or ident<=0: raise ValueError('run id')
+              return api('https://api.github.com/repos/'+repo+'/actions/runs/'+str(ident)+'/cancel',
+                  {'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','User-Agent':'We-Controller'},None,'POST')
+
+          def stop_one(name):
+              f=CONTROL[name]
+              try:
+                  before=state(f)
+                  if before=='active': gh(f,'/disable','PUT')
+                  after=state(f)
+                  if after not in ('disabled_manually','disabled_inactivity'): return name+': 중지 미확인 ('+after+')'
+              except Exception: return name+': 비활성화 실패/미확인'
+              errors=0
+              try:
+                  for ident in live_runs(f):
+                      try: cancel_run(ident)
+                      except Exception: errors+=1
+                  pending=live_runs(f)
+              except Exception: return name+': 신규 실행 중지 확인, 실행 중 작업 조회/취소 미확인'
+              if pending or errors: return name+': 신규 실행 중지 확인 / 취소 결과 확인 필요 '+str(len(pending))+'건 (요청 오류 '+str(errors)+')'
+              return name+': 중지 확인 / 최근 100건 내 활성 실행 없음'
+
+          def resume_one(name):
+              if name not in CONTROL: return '재개 가능 모듈: '+', '.join(CONTROL)
+              f=CONTROL[name]
+              before=state(f)
+              if before not in ('active','disabled_manually','disabled_inactivity'): return name+': 상태 확인 필요. 재개하지 않음.'
+              if live_runs(f): return name+': 이전 실행 종료를 확인한 뒤 재개하세요.'
+              if before!='active': gh(f,'/enable','PUT')
+              return name+(': 활성 상태 확인. 실행 조건 및 예약은 기존 설정 유지.' if state(f)=='active' else ': 재개 미확인')
+
+          def control_status():
+              def one(n):
+                  try: return n+': '+state(CONTROL[n])
+                  except Exception: return n+': 조회 실패'
+              with ThreadPoolExecutor(max_workers=4) as pool: lines=list(pool.map(one,CONTROL))
+              return 'We 통제 상태\n'+'\n'.join(lines)+'\nactive는 워크플로 활성 상태이며 실제 실행·수익을 뜻하지 않음.'
+
+          def emergency_stop():
+              with ThreadPoolExecutor(max_workers=4) as pool: lines=list(pool.map(stop_one,CONTROL))
+              return 'We 지정 모듈 긴급중지 결과\n'+'\n'.join(lines)+'\n지휘센터·조회 전용 감시·외부 판매 서버는 유지. 이미 발생한 외부 효과는 되돌리지 않음.'
+
+          def meeting_run():
+              if os.getenv('FREE_AI')!='true': return '무료 AI 설정 미확인. 회의 실행 차단.'
+              f=CONTROL['회의']
+              if state(f)!='active': return '회의 중지 상태. /회의재개 후 실행하세요.'
+              if live_runs(f): return '회의가 이미 진행 중입니다.'
+              gh(f,'/dispatches','POST',{'ref':'main','inputs':{'mode':'live'}})
+              return '회의 실행 요청 접수. 하루 1회 제한 및 결과 알림을 확인하세요.'
+
+          def control_test():
+              global gh,cancel_run
+              oldgh,oldcancel=gh,cancel_run
+              fake={'enabled':True,'pending':[123]}
+              def mock(f,suffix='',method='GET',data=None):
+                  assert f==CONTROL['회의']
+                  if suffix=='/disable' and method=='PUT': fake['enabled']=False; return {}
+                  if suffix=='/enable' and method=='PUT': fake['enabled']=True; return {}
+                  if suffix=='/runs?per_page=100': return {'workflow_runs':[{'id':i,'status':'in_progress','path':'.github/workflows/'+f} for i in fake['pending']]}
+                  if not suffix and method=='GET': return {'path':'.github/workflows/'+f,'state':'active' if fake['enabled'] else 'disabled_manually'}
+                  raise AssertionError('unexpected operation')
+              def mock_cancel(i):
+                  assert i==123 and not fake['enabled']
+                  fake['pending'].remove(i)
+              try:
+                  gh,cancel_run=mock,mock_cancel
+                  assert '중지 확인 / 최근 100건 내 활성 실행 없음' in stop_one('회의')
+                  assert '활성 상태 확인' in resume_one('회의')
+                  assert fake['enabled'] and not fake['pending']
+              finally: gh,cancel_run=oldgh,oldcancel
+              print('Owner control offline disable/cancel/resume tests passed.',flush=True)
+
           def handle(command, arg=''):
+              if command=='/resume_module': return resume_one(arg)
+              if not arg:
+                  if command=='/meeting_stop': return stop_one('회의')
+                  if command=='/meeting_resume': return resume_one('회의')
+                  if command=='/meeting_status': return '회의: '+state(CONTROL['회의'])+' / 활성 실행 '+str(len(live_runs(CONTROL['회의'])))+'건 (최근 100건)'
+                  if command=='/meeting_run': return meeting_run()
+                  if command=='/control_status': return control_status()
+                  if command=='/emergency_stop': return emergency_stop()
               if command=='/we': return we_start('live',arg)
               if command=='/we_test' and not arg: return we_start('demo','')
               if command=='/we_status' and not arg: return we_status()
@@ -140,6 +268,8 @@ jobs:
 
           def main():
               if os.environ.get('GITHUB_EVENT_NAME')=='push':
+                  control_test()
+                  print('Live meeting control read:',state(CONTROL['회의']),flush=True)
                   send(menu)
                   print('Controller installation notification sent')
                   return
@@ -148,11 +278,18 @@ jobs:
               if updates:
                   tg('getUpdates',{'offset':max(int(u['update_id']) for u in updates)+1,'timeout':0,'limit':1,'allowed_updates':['message']})
               used=set(); processed=0
+              # A stop command takes priority over any start/resume in the same poll batch.
+              updates=[u for u in updates if authorized(u)]
+              stops={'/emergency_stop','/meeting_stop'}
+              has_stop=any(parse(u['message']['text'])[0] in stops and not parse(u['message']['text'])[1] for u in updates)
+              updates.sort(key=lambda u:0 if parse(u['message']['text'])[0] in stops else 1)
               for update in updates:
                   if not authorized(update): continue
                   raw=update['message']['text'].strip()
                   if not raw.startswith('/') or len(raw)>1100: continue
                   cmd,arg=parse(raw)
+                  if has_stop and cmd in ('/we','/we_test','/meeting_run','/meeting_resume','/resume_module'):
+                      send('중지 명령 우선 처리. 실행·재개 명령은 다음 확인 주기에 다시 보내세요.'); continue
                   key='we_dispatch' if cmd in ('/we','/we_test') else cmd
                   if key in used or processed>=6:
                       send('이번 확인 주기 명령 한도 초과 또는 중복 명령. 필요하면 다시 요청하세요.')
