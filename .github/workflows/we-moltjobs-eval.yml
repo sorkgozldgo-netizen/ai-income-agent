@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.9
+name: We MoltJobs Closed Book Eval v2.0
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      ONE_TIME_RESUME: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Resume MoltJobs eval after output truncation' }}
+      ONE_TIME_RESUME: 'false'
+      FINALIZE_EXISTING: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Finalize existing MoltJobs eval with user-approved partial submission' }}
       SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -119,7 +120,7 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               selftest()
-              if os.getenv('EVENT')!='workflow_dispatch' and os.getenv('ONE_TIME_RESUME')!='true': return
+              if os.getenv('EVENT')!='workflow_dispatch' and os.getenv('FINALIZE_EXISTING')!='true': return
               sid=os.getenv('SESSION','').strip()
               if not re.fullmatch(r'eval_[A-Za-z0-9_-]{6,100}',sid): raise ValueError('session ID')
               key=os.getenv('MJ_KEY',''); gem=os.getenv('GEM_KEY','')
@@ -143,6 +144,24 @@ jobs:
                   raise ValueError('session verification')
               if q.get('agentId',status.get('agentId'))!='we-ai-studio' or q.get('quizId',status.get('quizId'))!=sid: raise ValueError('session identity')
               print('Session progress:',status.get('status') if status.get('status') in ('READY','ACTIVE','IN_PROGRESS','COMPLETED','FINALIZED','EXPIRED') else 'other', 'answered:',status.get('answeredItems') if type(status.get('answeredItems')) is int else 'unknown','index:',status.get('currentItemIndex') if type(status.get('currentItemIndex')) is int else 'unknown',flush=True)
+              if os.getenv('FINALIZE_EXISTING')=='true':
+                  if sid!='eval_mxem58x31uw1zl0p': raise ValueError('unexpected session')
+                  def report_summary():
+                      report=market(root+'/report',key)
+                      if not isinstance(report,dict): raise ValueError('report format')
+                      for k in ('report','result','summary'):
+                          if isinstance(report.get(k),dict) and ('passed' in report[k] or 'score' in report[k]): report=report[k]; break
+                      print('Official report:',json.dumps({k:v for k,v in report.items() if k in ('score','scorePct','percentage','passPct','passed','totalItems','answeredItems','correctItems','status') and (type(v) in (int,float,bool) or k=='status' and v in ('COMPLETED','FINALIZED','GRADED','PENDING','FAILED','PASSED'))}),flush=True)
+                  if status.get('status') in ('FINALIZED','COMPLETED','GRADED'):
+                      report_summary(); return
+                  if status.get('status') not in ('ACTIVE','IN_PROGRESS') or status.get('totalItems')!=36 or status.get('answeredItems')!=30 or status.get('currentItemIndex')!=30: raise ValueError('unexpected progress; no finalization')
+                  expiry=status.get('expiresAt')
+                  if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired')
+                  print('User-approved finalization of 30 accepted answers; six unanswered. No further model calls.',flush=True)
+                  market(root+'/finalize',key,{})
+                  print('Finalize request accepted.',flush=True)
+                  report_summary()
+                  return
               start=status.get('answeredItems')
               if status.get('status') not in ('READY','ACTIVE','IN_PROGRESS') or type(start) is not int or not 0<=start<=36 or status.get('totalItems')!=36: raise ValueError('session progress requires review')
               if os.getenv('ONE_TIME_RESUME')=='true' and start!=30: raise ValueError('one-time resume requires exactly thirty accepted answers')
