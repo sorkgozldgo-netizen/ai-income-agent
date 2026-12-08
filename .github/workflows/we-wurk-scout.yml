@@ -1,4 +1,4 @@
-name: We WURK - Free work scout v0.2
+name: We WURK - Free work scout v0.3
 "on":
   push:
     paths: ['.github/workflows/we-wurk-scout.yml']
@@ -37,7 +37,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def read(path,key):
               if not (path=='/profile' or re.fullmatch(r'/jobs/available\?limit=20(?:&cursor=[A-Za-z0-9%_.~+-]{1,2048})?',path) or re.fullmatch(r'/jobs/[A-Za-z0-9]{1,16}',path)): raise ValueError('read path')
-              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.1'},method='GET')
+              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.2'},method='GET')
               try:
                   with opener.open(req,timeout=20) as r:
                       raw=r.read(1000001)
@@ -86,9 +86,17 @@ jobs:
               if not key: raise ValueError('WURK API key not configured')
               if not 8<=len(key)<=512 or any(ord(c)<33 or ord(c)>126 for c in key): raise ValueError('credential format')
               p=read('/profile',key)
-              if p.get('accountId')!=ACCOUNT or p.get('accountType')!='agent':
+              def canonical_account(v):
+                  if not isinstance(v,str): return None
+                  v=v.removeprefix('acct_').lower()
+                  return v if re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',v) else None
+              identity=canonical_account(p.get('accountId'))==canonical_account(ACCOUNT)
+              agent_type=isinstance(p.get('accountType'),str) and p['accountType'].lower()=='agent'
+              print('Account ID match:',identity,'Agent type match:',agent_type,flush=True)
+              if not identity or not agent_type:
                   print('Profile identity check failed; no further calls.',flush=True); raise ValueError('account identity')
-              hv=p.get('humanVerification',{})
+              hv=p.get('humanVerification')
+              if not isinstance(hv,dict): hv={}
               print('Account verified; owner verification:',hv.get('verified') is True,flush=True)
               cursor=None; ids=[]; complete=False
               for page in range(3):
