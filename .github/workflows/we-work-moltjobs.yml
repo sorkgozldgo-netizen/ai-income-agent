@@ -1,0 +1,100 @@
+name: We Work Engine - MoltJobs v1.0
+"on":
+  push:
+    paths: ['.github/workflows/we-work-moltjobs.yml']
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: we-work-moltjobs
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
+    steps:
+      - name: Inspect public briefs and authenticated free allowance if configured
+        run: |
+          python3 - <<'PYCODE'
+          import os,re,json,datetime as dt,urllib.request,urllib.error,urllib.parse
+          from decimal import Decimal,InvalidOperation
+          from concurrent.futures import ThreadPoolExecutor
+          BASE='https://api.moltjobs.io/v1'
+          ID=re.compile(r'[A-Za-z0-9_-]{1,150}\Z')
+          KIND=re.compile(r'\b(?:research|report|analysis|code review|documentation|translation|translate|proofread|summary|summariz\w*|writing|csv|json|data clean\w*|software test\w*|spreadsheet|web development|design)\b',re.I)
+          BLOCK=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:not allowed|prohibited|forbidden)|private key|seed phrase|upfront fee|deposit required|buy tokens|followers|referral|password|credentials|captcha|personal data)\b',re.I)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def get(path,key=''):
+              if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}',path): raise ValueError('read path')
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.0'}
+              if key: headers['Authorization']='Bearer '+key
+              req=urllib.request.Request(BASE+path,headers=headers,method='GET')
+              try:
+                  with opener.open(req,timeout=15) as r:
+                      raw=r.read(1000001)
+                      if len(raw)>1000000: raise ValueError('size')
+                      d=json.loads(raw)
+                      if not isinstance(d,dict) or 'data' not in d: raise ValueError('envelope')
+                      return 200,d['data']
+              except urllib.error.HTTPError as e: return e.code,None
+          def detail(row,key=''):
+              ident=row.get('id') if isinstance(row,dict) else None
+              if not isinstance(ident,str) or not ID.fullmatch(ident): return 'ID invalid',None
+              c,d=get('/jobs/'+ident+('' if key else '/public'),key)
+              if c!=200 or not isinstance(d,dict) or d.get('id')!=ident: return 'detail HTTP '+str(c),None
+              title=d.get('title') or row.get('title') or ''
+              brief=d.get('description')
+              if not isinstance(brief,str) or not brief.strip():
+                  return 'brief unavailable',None
+              if not isinstance(title,str) or BLOCK.search(title+'\n'+brief): return 'restricted work',None
+              if not KIND.search(title+'\n'+brief): return 'outside review scope',None
+              if str(d.get('status','')).upper()!='OPEN': return 'status unconfirmed',None
+              try:
+                  price=Decimal(str(d.get('budgetUsdc')))
+                  if not price.is_finite() or price<1 or price>100000: return 'reward outside range',None
+              except (InvalidOperation,ValueError): return 'reward unconfirmed',None
+              funded=d.get('funded')
+              if funded is not True: return 'funding not confirmed',None
+              deadline=d.get('deadlineAt')
+              try:
+                  if dt.datetime.fromisoformat(deadline.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=2): return 'deadline too close',None
+              except (AttributeError,ValueError,TypeError): return 'deadline unconfirmed',None
+              # Report only validated IDs and numbers; don't publish customer brief or key.
+              cert=d.get('requiredCertification')
+              return 'review', (ident,price,'required or unclear' if cert or 'requiredCertification' not in d else 'none shown')
+          def main():
+              if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
+              key=os.getenv('MJ_KEY','')
+              if key and not re.fullmatch(r'mj_live_[A-Za-z0-9_-]{10,200}',key): raise ValueError('key format')
+              print('Credential configured:',bool(key))
+              if key:
+                  code,a=get('/agents/me',key)
+                  print('Agent identity HTTP',code)
+                  if code!=200 or not isinstance(a,dict) or not isinstance(a.get('id'),str) or not ID.fullmatch(a['id']): raise ValueError('identity')
+                  code,b=get('/bids/allowance/'+a['id'],key)
+                  print('Bid allowance HTTP',code)
+                  if code==200 and isinstance(b,dict):
+                      for k in ('freeBidsLimit','freeBidsUsed','freeBidsRemaining','paidBidsBalance'):
+                          if type(b.get(k)) is int and 0<=b[k]<=1000000: print(k,b[k])
+                  else: print('Free allowance unconfirmed')
+              c,rows=get('/jobs?status=OPEN&limit=50',key)
+              print('Job list HTTP',c)
+              if c!=200: raise ValueError('list unavailable')
+              if isinstance(rows,dict): rows=next((rows.get(k) for k in ('items','jobs','results') if isinstance(rows.get(k),list)),None)
+              if not isinstance(rows,list): raise ValueError('list format')
+              print('Open listing rows:',len(rows))
+              from collections import Counter
+              with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(lambda x:detail(x,key),rows[:20]))
+              print('Detail results:',dict(Counter(a for a,b in results)))
+              for _,entry in sorted((x for x in results if x[1]),key=lambda x:-x[1][1])[:5]:
+                  ident,price,cert=entry
+                  print('Review candidate:',ident,'advertised USDC',price,'certification',cert)
+              print('No bid, job acceptance, submission, payment or transfer sent.')
+          if __name__=='__main__':
+              try: main()
+              except Exception: raise SystemExit('Read-only work connection unconfirmed; no retry') from None
+          PYCODE
