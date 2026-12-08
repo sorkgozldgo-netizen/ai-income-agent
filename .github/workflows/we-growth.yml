@@ -1,5 +1,7 @@
-name: We Growth v0.2
+name: We Growth v0.3
 "on":
+  push:
+    paths: ['.github/workflows/we-growth.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -19,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     env:
-      MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'demo' }}
+      MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'live' || inputs.mode || 'demo' }}
       WALLET_ADDRESS: ${{ vars.WE_SUBMIT_WALLET_ADDRESS }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.WE_TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -31,7 +33,7 @@ jobs:
           from decimal import Decimal, InvalidOperation
           from collections import Counter
           from concurrent.futures import ThreadPoolExecutor
-          V='We Growth v0.2'
+          V='We Growth v0.3'
           KST=dt.timezone(dt.timedelta(hours=9))
           SOURCES={
            'TaskMarket bounty':('https://api.taskmarket.dev/api/tasks?chainId=8453&status=open&phase=active&mode=bounty&minReward=100000&limit=50','tasks'),
@@ -41,6 +43,8 @@ jobs:
           KIND=re.compile(r'\b(?:translat\w*|proofread\w*|copyedit\w*|summari[sz]\w*|rewrit\w*|content writing|blog (?:post|article)|data (?:formatting|cleaning)|csv|json)\b|번역|교정|요약|데이터 정리',re.I)
           AI=re.compile(r'\b(?:AI (?:is )?(?:allowed|permitted|welcome|accepted)|AI[- ]assisted (?:work|submissions?) (?:is |are )?(?:allowed|permitted|accepted)|(?:allow|accept)s? AI[- ](?:generated|assisted))\b|AI 사용 허용',re.I)
           BLOCK=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:prohibited|not allowed|forbidden)|not (?:allowed|permitted) to use AI|seed phrase|private key|upfront fee|deposit required|buy tokens|followers|referral|sshx|remote shell|password|credentials|personal data|captcha|login|sign up|install|execute|crypto promotion|on[- ]chain transaction)\b|https?://|AI 사용 금지|개인정보',re.I)
+          EXPANDED=re.compile(r'\b(?:research|report|analysis|documentation|code review|bug fix|test coverage|software testing|website|web development|python|javascript|design|data analysis|spreadsheet|data entry|classification|enrichment|fact.checking)\b|자료 조사|보고서|코드 검토|프로그램|디자인|데이터 분석',re.I)
+          HARD=re.compile(r'\b(?:no AI|human[- ]only|AI (?:is )?(?:prohibited|not allowed|forbidden)|not (?:allowed|permitted) to use AI|seed phrase|private key|upfront fee|deposit required|buy tokens|followers|referral|sshx|remote shell|password|credentials|personal data|captcha|crypto promotion|on[- ]chain transaction)\b|AI 사용 금지|개인정보',re.I)
           ID=re.compile(r'[A-Za-z0-9_-]{1,150}\Z')
           class NoRedirect(urllib.request.HTTPRedirectHandler):
            def redirect_request(self,*a,**k): return None
@@ -116,6 +120,33 @@ jobs:
             if price<1: return '1 USDC 미만',None
             return None,(tier,price,name,ident,why)
            except (KeyError,TypeError,ValueError,AttributeError,InvalidOperation,OverflowError): return '필드 누락/형식 오류',None
+          def review_lead(name,x,now,reason):
+           # Leads are a separate manual-review lane, never a submission authorization.
+           if not isinstance(x,dict): return None
+           ident=x.get('id')
+           if not isinstance(ident,str) or not ID.fullmatch(ident): return None
+           brief='\n'.join(str(x.get(k) or '') for k in ('title','name','description','metricDescription','acceptanceCriteria'))
+           if HARD.search(brief) or not (KIND.search(brief) or EXPANDED.search(brief)): return None
+           if reason in ('마감 임박','모집 상태 미확인','스테이크 조건','접근 제한','1 USDC 미만','예치 표시 없음','예치 표시 미확인'): return None
+           try:
+            if name.startswith('TaskMarket'):
+             mode=name.split()[-1]
+             if x.get('chainId')!=8453 or x.get('mode')!=mode or x.get('status')!='open' or x.get('phase')!='active' or x.get('taskVisibility')!='public' or x.get('claimedBy') or x.get('hasAccessPassword') is not False: return None
+             if x.get('stakeRequired') is not False or x.get('stakeBps')!=0: return None
+             if dt.datetime.fromisoformat(x['expiryTime'].replace('Z','+00:00'))<=now+dt.timedelta(hours=2): return None
+             price=number(x['netReward'])/1000000
+            elif name=='MoltJobs':
+             if x.get('status') is not None and str(x['status']).upper()!='OPEN': return None
+             raw=x.get('budgetUsdc')
+             price=number(raw) if raw is not None else None
+            elif name=='Clawlancer':
+             if x.get('is_active') is not True: return None
+             price=number(x['price_wei'])/1000000
+            else: return None
+            if price is not None and price<1: return None
+           except (KeyError,TypeError,ValueError,InvalidOperation,AttributeError): return None
+           # Only the validated ID, fixed source and known reason are reported. No raw task instructions.
+           return (name,ident,price,reason)
           def detail_task(x):
            ident=x.get('id') if isinstance(x,dict) else None
            if not isinstance(ident,str) or not re.fullmatch(r'0x[0-9a-fA-F]{64}',ident): return '상세 ID 오류',None
@@ -128,9 +159,9 @@ jobs:
           def scan(name,now,address):
            url,key=SOURCES[name]
            try: data=rows(request(url),key)[:50]
-           except urllib.error.HTTPError as e: return name,None,Counter({'HTTP '+str(e.code):1}),[]
-           except Exception as e: return name,None,Counter({type(e).__name__:1}),[]
-           rejected=Counter(); found=[]; seen=set()
+           except urllib.error.HTTPError as e: return name,None,Counter({'HTTP '+str(e.code):1}),[],[]
+           except Exception as e: return name,None,Counter({type(e).__name__:1}),[],[]
+           rejected=Counter(); found=[]; seen=set(); leads=[]
            if name.startswith('TaskMarket'):
             # At most 12 per mode, bounded concurrent public GETs. No list fallback.
             rejected['상세 조회 한도 초과']+=max(0,len(data)-12)
@@ -140,10 +171,13 @@ jobs:
            for error,x in detailed:
             if error: rejected[error]+=1; continue
             reason,item=screen(name,x,now,address)
-            if reason: rejected[reason]+=1
+            if reason:
+             rejected[reason]+=1
+             lead=review_lead(name,x,now,reason)
+             if lead: leads.append(lead)
             elif item[3] in seen: rejected['중복 ID']+=1
             else: seen.add(item[3]); found.append(item)
-           return name,len(data),+rejected,found
+           return name,len(data),+rejected,found,leads
           MAKE='https://make.fun/api/competitions'
           def make_check(x,now):
            # New market is discovery only; never a submission candidate.
@@ -170,16 +204,23 @@ jobs:
            except urllib.error.HTTPError as e: return 'make.fun 조회 실패 HTTP '+str(e.code)
            except Exception as e: return 'make.fun 조회 실패 '+type(e).__name__
           def report(results,now,extra=None):
-           candidates=[x for _,_,_,items in results for x in items]
+           candidates=[x for _,_,_,items,*_ in results for x in items]
            candidates.sort(key=lambda x:(-x[0],-x[1],x[2],x[3]))
            lines=[V+' | 수익 기회 우선 검토',now.astimezone(KST).strftime('%Y-%m-%d %H:%M KST'),'확정 무료 참여: 미검증 (0건 확인)','검토 순서: 무료 제출 표시 > 예치 표시 > 기타 보류; 같은 등급 내 표시 보상순.']
-           for name,n,rej,items in results:
+           for name,n,rej,items,*_ in results:
             lines.append(f'{name}: '+('조회 실패' if n is None else f'조회 {n} / 검토 후보 {len(items)}')+' / '+(', '.join(f'{k} {v}' for k,v in rej.most_common(4)) or '제외 없음'))
            if extra: lines.extend(['',extra])
            lines+=['','[우선 검토 후보]']
            for i,(tier,price,name,ident,why) in enumerate(candidates[:5],1):
             lines.append(f'{i}. {name} / 표시 {price:f} USDC\nID: {ident}\n{why}')
            if not candidates: lines.append('조건을 만족한 후보 없음. 억지로 작업하지 않음.')
+           leads=[x for row in results if len(row)==5 for x in row[4]]
+           leads.sort(key=lambda x:(x[2] is None,-(x[2] or 0),x[0],x[1]))
+           lines+=['','[확장 업무 검토 대기: '+str(len(leads))+'건]']
+           for name,ident,price,why in leads[:5]:
+            lines.append(name+' / '+(str(price)+' USDC 표시' if price is not None else '보상 미확인')+' / '+why+'\nID: '+ident)
+           if not leads: lines.append('확장 검토 후보 없음')
+           lines+=['검토 후보는 무료 제출 가능 판정이 아님. 링크·코드·자료 조사 등은 별도 요구사항 검토 후 작업.']
            lines+=['','AI 허용은 설명 문구 기반이며 전체 약관 검토 아님. 보상 표시값·예치 표시는 지급 보장 아님. 난이도·승인·실제 수익 미확인. TaskMarket 상세 조회 최대 모드별 12건. MoltJobs 상세 인증 없이 공개 목록만 조회. 기존 자동 제출 검증을 우회하지 않음. AI 호출·신청·제출·결제·송금 없음.']
            return '\n'.join(lines)
           def notify(msg):
@@ -209,6 +250,8 @@ jobs:
            t={'id':'0x'+'a'*64,'description':'Translate a short menu. AI is allowed.'}
            assert screen('TaskMarket bounty',t,now)[0]=='모집 상태 미확인'
            assert screen('MoltJobs',dict(x,description=None),now)[0]=='상세 인증 필요/설명 미확인'
+           assert review_lead('MoltJobs',dict(x,title='Code review',description=None),now,'상세 인증 필요/설명 미확인') is not None
+           assert review_lead('MoltJobs',dict(x,description='No AI. Translate a short menu.'),now,'안전/외부 작업 제한') is None
            global request
            orig=request; calls=[]
            try:
@@ -240,8 +283,10 @@ jobs:
            if mode!='live': raise ValueError('mode')
            now=dt.datetime.now(dt.timezone.utc); address=os.getenv('WALLET_ADDRESS','')
            with ThreadPoolExecutor(max_workers=4) as pool: results=list(pool.map(lambda n:scan(n,now,address),SOURCES))
-           notify(report(results,now,make_scan(now)))
-           if all(n is None for _,n,_,_ in results): raise SystemExit('All market queries failed')
+           msg=report(results,now,make_scan(now))
+           print(msg)
+           notify(msg)
+           if all(n is None for _,n,_,_,*rest in results): raise SystemExit('All market queries failed')
           if __name__=='__main__':
            try: main()
            except Exception as e:
