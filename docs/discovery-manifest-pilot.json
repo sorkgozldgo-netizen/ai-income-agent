@@ -1,0 +1,24 @@
+{
+  "x402Version": 2,
+  "resources": [
+    {
+      "resource": "https://ai-income-seller.slrkgozldgo.workers.dev/v1/json-format",
+      "method": "POST",
+      "description": "Format JSON data",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "eip155:8453",
+          "amount": "10000",
+          "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+          "payTo": "0xad808b1e544eed496294525ed86bb9d040025800",
+          "maxTimeoutSeconds": 120,
+          "extra": {
+            "name": "USD Coin",
+            "version": "2"
+          }
+        }
+      ]
+    }
+  ]
+}
