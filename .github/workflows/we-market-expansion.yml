@@ -1,0 +1,138 @@
+name: We Market Expansion v0.1
+"on":
+  push:
+    paths: ['.github/workflows/we-market-expansion.yml']
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [inspect, register]
+        default: inspect
+permissions: {}
+concurrency:
+  group: we-market-expansion
+  cancel-in-progress: false
+jobs:
+  agent402:
+    if: ${{ github.repository == 'sorkgozldgo-netizen/ai-income-agent' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODE: ${{ github.event_name == 'push' && 'register' || inputs.mode || 'inspect' }}
+    steps:
+      - name: Verify public seller routes and conditionally register free listing
+        run: |
+          python3 - <<'PYCODE'
+          import os,json,base64,urllib.request,urllib.error,urllib.parse
+          from concurrent.futures import ThreadPoolExecutor
+          HOST='ai-income-seller.slrkgozldgo.workers.dev'
+          ORIGIN='https://'+HOST
+          MARKET='https://agent402.tools'
+          WALLET='0xad808b1e544eed496294525ed86bb9d040025800'
+          ASSET='0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+          PRICES={'json-format':10000,'csv-to-json':10000,'text-deduplicate':10000,'rsi':30000,'moving-average':30000,'volatility':30000,'technical-analysis':50000,'json-shape':10000,'json-flatten':10000,'text-stats':10000}
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(url,body=None):
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.1'})
+              try: r=opener.open(req,timeout=20)
+              except urllib.error.HTTPError as e: r=e
+              with r:
+                  raw=r.read(2000001)
+                  if len(raw)>2000000: raise ValueError('response limit')
+                  try: data=json.loads(raw)
+                  except (ValueError,UnicodeError): data=None
+                  return r.status,r.headers,data
+          def path_of(u):
+              if isinstance(u,dict): u=u.get('url')
+              if not isinstance(u,str): raise ValueError('resource')
+              p=urllib.parse.urlsplit(urllib.parse.urljoin(ORIGIN+'/',u))
+              if p.scheme!='https' or p.netloc!=HOST or p.query or p.fragment or p.path not in ['/v1/'+k for k in PRICES]: raise ValueError('unknown or cross-host route')
+              return p.path
+          def accept_ok(a,path):
+              return isinstance(a,dict) and a.get('scheme')=='exact' and a.get('network')=='eip155:8453' and str(a.get('asset','')).lower()==ASSET and str(a.get('payTo','')).lower()==WALLET and str(a.get('amount'))==str(PRICES[path.split('/')[-1]]) and isinstance(a.get('extra'),dict) and a['extra'].get('name')=='USD Coin' and str(a['extra'].get('version'))=='2'
+          def manifest(d):
+              if not isinstance(d,dict): raise ValueError('manifest')
+              rows=next((d.get(k) for k in ('resources','tools','endpoints','services','items','resourceCatalog') if isinstance(d.get(k),list)),None)
+              if not rows or len(rows)>len(PRICES): raise ValueError('manifest routes')
+              paths={}
+              for x in rows:
+                  u=x if isinstance(x,str) else next((x.get(k) for k in ('resource','url','endpoint','path') if x.get(k)),None)
+                  p=path_of(u)
+                  if p in paths: raise ValueError('duplicate')
+                  if isinstance(x,dict):
+                      if x.get('method','POST').upper()!='POST': raise ValueError('method')
+                      if 'accepts' in x and (not isinstance(x['accepts'],list) or not any(accept_ok(a,p) for a in x['accepts'])): raise ValueError('manifest terms')
+                  paths[p]=True
+              return sorted(paths)
+          def probe(p):
+              try:
+                  code,h,d=request(ORIGIN+p,{})
+                  if code!=402: return p,False,'unpaid empty-body HTTP '+str(code)
+                  encoded=h.get('PAYMENT-REQUIRED')
+                  if encoded:
+                      if len(encoded)>32000: raise ValueError('header length')
+                      d=json.loads(base64.b64decode(encoded,validate=True))
+                  if not isinstance(d,dict) or d.get('x402Version')!=2 or not isinstance(d.get('accepts'),list) or not any(accept_ok(a,p) for a in d['accepts']): return p,False,'x402 terms mismatch'
+                  if path_of(d.get('resource'))!=p: return p,False,'resource mismatch'
+                  return p,True,'402 verified; no authorization sent'
+              except Exception: return p,False,'probe unavailable or invalid'
+          def show_index():
+              code,h,d=request(MARKET+'/api/index?'+urllib.parse.urlencode({'seller':HOST}))
+              print('Market index HTTP',code)
+              if code!=200 or not isinstance(d,(dict,list)): return False
+              # Require an exact host on a structured seller record, not a substring.
+              def visit(x):
+                  if isinstance(x,list): return any(visit(y) for y in x)
+                  if isinstance(x,dict):
+                      for k in ('origin','host','seller','hostname','domain','sellerOrigin'):
+                          v=x.get(k)
+                          if isinstance(v,str) and v.rstrip('/') in (HOST,ORIGIN):
+                              reason=x.get('routerDispatchReason')
+                              if isinstance(reason,str) and reason.replace('_','').isalnum() and len(reason)<80: print('Router reason:',reason)
+                              return True
+                      return any(visit(y) for y in x.values() if isinstance(y,(list,dict)))
+                  return False
+              found=visit(d)
+              print('Exact seller record found:',found)
+              return found
+          def main():
+              if os.environ.get('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.environ.get('GITHUB_REF')!='refs/heads/main': raise ValueError('repo')
+              mode=os.getenv('MODE')
+              if mode not in ('inspect','register'): raise ValueError('mode')
+              already=show_index()
+              code,h,d=request(ORIGIN+'/.well-known/x402')
+              print('Manifest HTTP',code)
+              if code!=200:
+                  for p in ('/openapi.json','/agents.json','/llms.txt'):
+                      c,_,_=request(ORIGIN+p)
+                      print(p,'HTTP',c)
+                  print('Registration blocked: verified manifest missing; fallback needs review')
+                  return
+              try: paths=manifest(d)
+              except (ValueError,TypeError,AttributeError):
+                  print('Registration blocked: manifest format or terms need review')
+                  return
+              print('Manifest paid paths:',len(paths))
+              with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(probe,paths))
+              for p,ok,msg in results: print(p,msg)
+              if not all(ok for p,ok,msg in results):
+                  print('Registration blocked: not all advertised routes pass unpaid preflight')
+                  return
+              if already:
+                  print('Already indexed; no duplicate registration')
+                  return
+              if mode!='register':
+                  print('Preflight passed; inspect mode no external write')
+                  return
+              # Only the documented free listing action. No payment header or wallet key.
+              code,h,d=request(MARKET+'/api/index/register',{'origin':ORIGIN})
+              print('Free registration response HTTP',code)
+              if code not in (200,201,202): raise ValueError('registration not accepted; no retry')
+              if not show_index(): print('Registration submitted; index readback unverified')
+              else: print('Exact seller index record verified; payment and routing not verified')
+          if __name__=='__main__':
+              try: main()
+              except Exception: raise SystemExit('Preflight or registration unconfirmed; no automatic retry') from None
+          PYCODE
