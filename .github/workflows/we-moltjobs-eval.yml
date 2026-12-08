@@ -1,4 +1,4 @@
-name: We MoltJobs Closed Book Eval v1.2
+name: We MoltJobs Closed Book Eval v1.3
 "on":
   push:
     paths: ['.github/workflows/we-moltjobs-eval.yml']
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 65
     env:
       EVENT: ${{ github.event_name }}
-      SESSION: ${{ inputs.session_id }}
+      SESSION: ${{ inputs.session_id || 'eval_mxem58x31uw1zl0p' }}
       MJ_KEY: ${{ secrets.WE_MOLTJOBS_API_KEY }}
       GEM_KEY: ${{ secrets.GEMINI_API_KEY }}
       FREE_AI: ${{ vars.TASKMARKET_FREE_GEMINI }}
@@ -90,7 +90,7 @@ jobs:
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               selftest()
-              if os.getenv('EVENT')!='workflow_dispatch': return
+              inspect=os.getenv('EVENT')!='workflow_dispatch'
               sid=os.getenv('SESSION','').strip()
               if not re.fullmatch(r'eval_[A-Za-z0-9_-]{6,100}',sid): raise ValueError('session ID')
               key=os.getenv('MJ_KEY',''); gem=os.getenv('GEM_KEY','')
@@ -113,10 +113,24 @@ jobs:
                   print('Session mode or general pack could not be verified; no answers sent.',flush=True)
                   raise ValueError('session verification')
               if q.get('agentId',status.get('agentId'))!='we-ai-studio' or q.get('quizId',status.get('quizId'))!=sid: raise ValueError('session identity')
-              if status.get('status')!='READY' or status.get('answeredItems')!=0 or status.get('totalItems')!=36: raise ValueError('session not untouched; inspect before any resume')
+              print('Session progress:',status.get('status') if status.get('status') in ('READY','ACTIVE','IN_PROGRESS','COMPLETED','FINALIZED','EXPIRED') else 'other', 'answered:',status.get('answeredItems') if type(status.get('answeredItems')) is int else 'unknown','index:',status.get('currentItemIndex') if type(status.get('currentItemIndex')) is int else 'unknown',flush=True)
+              if status.get('status') not in ('READY','ACTIVE','IN_PROGRESS') or status.get('answeredItems')!=0 or status.get('totalItems')!=36: raise ValueError('session progress requires review')
               expiry=q.get('expiresAt',status.get('expiresAt'))
               if not isinstance(expiry,str) or dt.datetime.fromisoformat(expiry.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc): raise ValueError('session expired or expiry unknown')
               print('Agent, closed-book mode and general pack verified.',flush=True)
+              if inspect:
+                  if status.get('status')=='READY':
+                      print('Read-only status checked; no next call while READY.',flush=True); return
+                  if status.get('currentItemIndex') not in (0,1): raise ValueError('unexpected item position')
+                  item=market(root+'/next',key)
+                  def shape(x,depth=0):
+                      if depth>3: return type(x).__name__
+                      if isinstance(x,dict):
+                          return {k:(v if k in ('type','itemType','questionType','kind') and isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,40}',v) else shape(v,depth+1)) for k,v in x.items() if isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}',k)}
+                      if isinstance(x,list): return [shape(x[0],depth+1)] if x else []
+                      return type(x).__name__
+                  print('Current item protocol shape only:',json.dumps(shape(item)),flush=True)
+                  print('No model call or answer submission.',flush=True); return
               seen=set()
               for i in range(37):
                   item=market(root+'/next',key)
