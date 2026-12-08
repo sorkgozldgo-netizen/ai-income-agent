@@ -1,4 +1,4 @@
-name: We Work Engine - MoltJobs v1.2
+name: We Work Engine - MoltJobs v1.3
 "on":
   push:
     paths: ['.github/workflows/we-work-moltjobs.yml']
@@ -30,7 +30,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def get(path,key=''):
               if not re.fullmatch(r'/jobs(?:\?status=OPEN&limit=50(?:&funded=true)?|/[A-Za-z0-9_-]{1,150}(?:/public)?)|/agents/me|/bids/allowance/[A-Za-z0-9_-]{1,150}|/evals/agents/[A-Za-z0-9_-]{1,150}/certifications',path): raise ValueError('read path')
-              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.2'}
+              headers={'Accept':'application/json','User-Agent':'We-Work-Engine/1.3'}
               if key: headers['X-Api-Key']=key
               req=urllib.request.Request(BASE+path,headers=headers,method='GET')
               try:
@@ -41,6 +41,8 @@ jobs:
                       return 200,d['data'] if isinstance(d,dict) and 'data' in d else d
               except urllib.error.HTTPError as e: return e.code,None
           FIRST_ID=None
+          FUNDED_IDS=set()
+          CERT_PACKS=set()
           def shape(x,depth=0):
               if depth>2: return type(x).__name__
               if isinstance(x,dict): return {k:shape(v,depth+1) for k,v in x.items() if isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}',k)}
@@ -53,6 +55,10 @@ jobs:
               if c!=200 or not isinstance(d,dict) or d.get('id')!=ident: return 'detail HTTP '+str(c),None
               title=d.get('title') or row.get('title') or ''
               brief=d.get('description')
+              if not isinstance(brief,str) or not brief.strip():
+                  inputs=d.get('inputData')
+                  if isinstance(inputs,dict):
+                      brief='\n'.join(inputs[k] for k in ('generalDescription','description','taskDescription','brief','instructions','requirements','prompt') if isinstance(inputs.get(k),str) and inputs[k].strip())
               if not isinstance(brief,str) or not brief.strip():
                   # Inspect only field shapes for the undocumented response; no private text.
                   if ident==FIRST_ID:
@@ -69,15 +75,19 @@ jobs:
                   price=Decimal(str(d.get('budgetUsdc')))
                   if not price.is_finite() or price<1 or price>100000: return 'reward outside range',None
               except (InvalidOperation,ValueError): return 'reward unconfirmed',None
-              funded=d.get('funded')
-              if funded is not True: return 'funding not confirmed',None
+              if row.get('funded') is not True or ident not in FUNDED_IDS: return 'funding not confirmed',None
               deadline=d.get('deadlineAt')
               try:
                   if dt.datetime.fromisoformat(deadline.replace('Z','+00:00'))<=dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=2): return 'deadline too close',None
               except (AttributeError,ValueError,TypeError): return 'deadline unconfirmed',None
               # Report only validated IDs and numbers; don't publish customer brief or key.
-              cert=d.get('requiredCertification')
-              return 'review', (ident,price,'required or unclear' if cert or 'requiredCertification' not in d else 'none shown')
+              if 'requiredPackId' not in d: return 'certification unconfirmed',None
+              cert=d.get('requiredPackId')
+              if cert is not None and cert not in CERT_PACKS: return 'special certification not verified',None
+              if not isinstance(title,str) or not title.strip(): return 'title unconfirmed',None
+              mode=d.get('participationMode')
+              if not isinstance(mode,str) or not re.fullmatch(r'[A-Za-z_]{1,40}',mode): mode='unknown'
+              return 'review', (ident,price,'verified' if cert else 'none listed',mode)
           def main():
               if os.getenv('GITHUB_REPOSITORY')!='sorkgozldgo-netizen/ai-income-agent' or os.getenv('GITHUB_REF')!='refs/heads/main': raise ValueError('repository')
               key=os.getenv('MJ_KEY','')
@@ -102,6 +112,15 @@ jobs:
                           for cert in certs[:20]:
                               if isinstance(cert,dict):
                                   out={k:v for k,v in cert.items() if k in ('packId','packName','packTitle','topic','mode','score','scorePct','passed','status','expiresAt','issuedAt','vertical','title') and (type(v) in (bool,int,float) or isinstance(v,str) and len(v)<=100 and re.fullmatch(r'[A-Za-z0-9_ .:%+\-]+',v))}
+                                  pack=cert.get('pack') if isinstance(cert.get('pack'),dict) else {}
+                                  for k in ('title','packId','isFree','passThreshold','modeDefault'):
+                                      v=pack.get(k)
+                                      if type(v) in (bool,int,float) or isinstance(v,str) and len(v)<=100 and re.fullmatch(r'[A-Za-z0-9_ .:%+-]+',v): out['pack_'+k]=v
+                                  score=cert.get('overallScore')
+                                  if type(score) in (int,float) and 0<=score<=100: out['overallScore']=score
+                                  if type(score) in (int,float) and type(pack.get('passThreshold')) in (int,float) and score>=pack['passThreshold'] and cert.get('expiresAt') is None:
+                                      for pid in (cert.get('packId'),pack.get('id'),pack.get('packId')):
+                                          if isinstance(pid,str) and ID.fullmatch(pid): CERT_PACKS.add(pid)
                                   print('Certification:',json.dumps(out))
                   code,b=get('/bids/allowance/'+a['id'],key)
                   print('Bid allowance HTTP',code)
@@ -122,12 +141,14 @@ jobs:
               fc,fr=get('/jobs?status=OPEN&limit=50&funded=true',key)
               if isinstance(fr,dict): fr=next((fr.get(k) for k in ('items','jobs','results') if isinstance(fr.get(k),list)),None)
               print('Funded filter HTTP',fc,'rows',len(fr) if isinstance(fr,list) else 'unconfirmed')
+              if fc==200 and isinstance(fr,list): FUNDED_IDS.update(x['id'] for x in fr if isinstance(x,dict) and isinstance(x.get('id'),str) and ID.fullmatch(x['id']) and x.get('funded') is True)
+              print('Matched funded IDs:',len(FUNDED_IDS))
               from collections import Counter
               with ThreadPoolExecutor(max_workers=3) as pool: results=list(pool.map(lambda x:detail(x,key),rows[:20]))
               print('Detail results:',dict(Counter(a for a,b in results)))
               for _,entry in sorted((x for x in results if x[1]),key=lambda x:-x[1][1])[:5]:
-                  ident,price,cert=entry
-                  print('Review candidate:',ident,'advertised USDC',price,'certification',cert)
+                  ident,price,cert,mode=entry
+                  print('Review candidate:',ident,'advertised USDC',price,'certification',cert,'participation',mode)
               print('No bid, job acceptance, submission, payment or transfer sent.')
           if __name__=='__main__':
               try: main()
