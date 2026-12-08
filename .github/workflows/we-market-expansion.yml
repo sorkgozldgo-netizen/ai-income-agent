@@ -1,4 +1,4 @@
-name: We Market Expansion v0.3
+name: We Market Expansion v0.4
 "on":
   push:
     paths: ['.github/workflows/we-market-expansion.yml']
@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      MODE: ${{ github.event_name == 'push' && 'register' || inputs.mode || 'inspect' }}
+      MODE: ${{ github.event_name == 'push' && 'inspect' || inputs.mode || 'inspect' }}
     steps:
       - name: Verify public seller routes and conditionally register free listing
         run: |
@@ -35,7 +35,7 @@ jobs:
               def redirect_request(self,*a,**k): return None
           opener=urllib.request.build_opener(NoRedirect())
           def request(url,body=None):
-              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.3'})
+              req=urllib.request.Request(url,data=None if body is None else json.dumps(body).encode(),headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'We-Market-Expansion/0.4'})
               try: r=opener.open(req,timeout=20)
               except urllib.error.HTTPError as e: r=e
               with r:
@@ -137,6 +137,18 @@ jobs:
               flags=('ok','recipientMatches','ordersDbReady','freeCreditsAvailable','payaiSupported','mainnetPaymentsEnabled','ready')
               if code!=200 or not isinstance(health,dict) or not all(health.get(k) is True for k in flags) or health.get('settlementAttempted') is not False or health.get('network')!='eip155:8453' or str(health.get('asset','')).lower()!=ASSET: raise ValueError('seller health unconfirmed')
               print('Mainnet readiness verified; no settlement attempted')
+              if mode=='inspect':
+                  for ident in (HOST,ORIGIN,'console.ax1.vc'):
+                      c,_,d=request(MARKET+'/api/index?'+urllib.parse.urlencode({'seller':ident}))
+                      print('Read-only index lookup',ident,'HTTP',c)
+                      if isinstance(d,dict):
+                          print('Response keys:',sorted(d.keys())[:30])
+                          for k in ('error','message','status','routerDispatchReason','origin','host','seller','unprovenTier'):
+                              v=d.get(k)
+                              if isinstance(v,(str,bool,int)) and len(str(v))<=250: print(k,repr(v))
+                  c,_,d=request(MARKET+'/api/index')
+                  print('Unfiltered index HTTP',c)
+                  if isinstance(d,dict): print('Index keys:',sorted(d.keys())[:30])
               already=show_index()
               code,h,d=request(ORIGIN+'/.well-known/x402')
               print('Manifest HTTP',code)
