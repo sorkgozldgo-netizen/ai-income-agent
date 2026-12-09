@@ -1,4 +1,4 @@
-name: We WURK - Free work scout v0.5
+name: We WURK - Free work scout v0.6
 "on":
   push:
     paths: ['.github/workflows/we-wurk-scout.yml']
@@ -38,7 +38,7 @@ jobs:
           opener=urllib.request.build_opener(NoRedirect())
           def read(path,key):
               if not (path=='/profile' or re.fullmatch(r'/jobs/available\?limit=20(?:&cursor=[A-Za-z0-9%_.~+-]{1,2048})?',path) or re.fullmatch(r'/jobs/[A-Za-z0-9]{1,16}',path)): raise ValueError('read path')
-              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.4'},method='GET')
+              req=urllib.request.Request(BASE+path,headers={'X-API-Key':key,'Accept':'application/json','User-Agent':'We-WURK-Scout/1.5'},method='GET')
               try:
                   with opener.open(req,timeout=20) as r:
                       raw=r.read(1000001)
@@ -50,6 +50,7 @@ jobs:
               except urllib.error.HTTPError as e:
                   print('WURK HTTP',e.code,'; no retry this run',flush=True)
                   raise RuntimeError('read failed') from None
+          REVIEW_ASSETS=frozenset(('USDC','USDT','ETH','SOL','BTC','BNB','PYUSD','DAI'))
           def classify(j):
               if not isinstance(j,dict) or j.get('availableForMe') is not True: return 'eligibility unknown'
               if j.get('descriptionTruncated') is not False or j.get('descriptionRestricted') is not False: return 'brief incomplete'
@@ -63,14 +64,14 @@ jobs:
               if j.get('attachmentUrls')!=[]: return 'attachment review'
               if not WORK.search(brief): return 'other scope'
               r=j.get('reward')
-              if not isinstance(r,dict) or r.get('status')!='advertised' or r.get('assetId')!='USDC': return 'reward review'
+              if not isinstance(r,dict) or r.get('status')!='advertised' or r.get('assetId') not in REVIEW_ASSETS: return 'reward review'
               try:
                   a=Decimal(str(r.get('amount')))
                   if not a.is_finite() or a<=0: return 'reward review'
                   end=dt.datetime.fromisoformat(j['closesAt'].replace('Z','+00:00'))
                   if end<=dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=30): return 'deadline review'
               except (ValueError,TypeError,AttributeError,KeyError,ArithmeticError): return 'deadline or reward review'
-              return 'possible no-cost work; manual brief review'
+              return 'possible no-cost work; manual brief and asset review'
           def notify(lines):
               token=os.getenv('TG_TOKEN',''); chat=os.getenv('TG_CHAT','')
               if not token or not re.fullmatch(r'-?\d+',chat): print('Telegram not configured'); return
@@ -82,7 +83,12 @@ jobs:
           def main():
               assert PAY.search('Make one paid x402 call')
               assert SOC.search('Like this post')
-              print('Offline safety checks passed.',flush=True)
+              assert 'USDT' in REVIEW_ASSETS and 'WURK' not in REVIEW_ASSETS
+              fixture={'availableForMe':True,'descriptionTruncated':False,'descriptionRestricted':False,'description':'Translate this supplied sentence into Korean','submissionRequirements':{'viewFlowRequired':False,'imageRequired':False},'attachmentUrls':[],'reward':{'status':'advertised','assetId':'USDT','amount':'1'},'closesAt':(dt.datetime.now(dt.timezone.utc)+dt.timedelta(hours=2)).isoformat()}
+              assert classify(fixture).startswith('possible')
+              assert classify({**fixture,'reward':{**fixture['reward'],'assetId':'UNKNOWN'}})=='reward review'
+              assert not classify({**fixture,'description':'Make one paid x402 call'}).startswith('possible')
+              print('Offline safety checks passed: multi-asset review only; payment and unknown token rejection.',flush=True)
               key=os.getenv('WURK_KEY','')
               if not key: raise ValueError('WURK API key not configured')
               if not 8<=len(key)<=512 or any(ord(c)<33 or ord(c)>126 for c in key): raise ValueError('credential format')
@@ -124,14 +130,14 @@ jobs:
                   if reason.startswith('possible'):
                       r=j['reward']; amount=Decimal(str(r['amount']))
                       scope=r.get('scope'); scope=scope if scope in ('gross_pool','legacy_per_worker') else 'unknown'
-                      candidates.append((ident,str(amount),scope,j['closesAt']))
+                      candidates.append((ident,str(amount),scope,j['closesAt'],r['assetId']))
               print('Reviewed',sum(counts.values()),'of',len(ids),'results',dict(counts),flush=True)
               print('Potential candidates:',len(candidates),'No application, submission, payment, wallet signature or transfer.',flush=True)
               if candidates:
-                  lines=['🟠 [내 확인 필요] WURK 후보 '+str(len(candidates))+'건','할 일: 아래 업무 조건·무료 여부 확인. 관심 있는 업무만 검토 요청.','자동 신청·제출 없음. 보상은 미확정. 선결제·서명은 하지 마세요.']
-                  for ident,amount,scope,deadline in candidates:
+                  lines=['🟠 [내 확인 필요] WURK 후보 '+str(len(candidates))+'건','할 일: 아래 업무 조건·무료 여부 확인. 관심 있는 업무만 검토 요청.','자동 신청·제출 없음. 보상 및 토큰의 실제 컨트랙트·네트워크·가치는 미검증. 선결제·서명 금지.']
+                  for ident,amount,scope,deadline,asset in candidates:
                       kst=dt.datetime.fromisoformat(deadline.replace('Z','+00:00')).astimezone(dt.timezone(dt.timedelta(hours=9))).strftime('%m/%d %H:%M KST')
-                      lines.append('https://wurk.fun/custom/'+ident+' | '+amount+' USDC ('+('전체 보상금' if scope=='gross_pool' else '1인 표시' if scope=='legacy_per_worker' else '범위 미확인')+') / 마감 '+kst)
+                      lines.append('https://wurk.fun/custom/'+ident+' | '+amount+' '+asset+' (+('전체 보상금' if scope=='gross_pool' else '1인 표시' if scope=='legacy_per_worker' else '범위 미확인')+') / 마감 '+kst)
                   notify(lines)
           if __name__=='__main__':
               try: main()
