@@ -3,7 +3,7 @@ name: We Market Agent v1.1 - internal data
   workflow_dispatch:
     inputs:
       mode:
-        description: 'preview: read-only test / live: unified report'
+        description: 'preview: read-only test / live: internal scan and gated draft alerts'
         type: choice
         options: [preview, live]
         default: preview
@@ -205,7 +205,7 @@ jobs:
                       calls+=1
                       out=generate(brief(x))
                       if out:
-                          notify('We Market Agent v1.0 자동 초안 (미제출)\n표시 순보상: '+money(x['netReward'])+' USDC\nhttps://taskmarket.dev/tasks/'+x['id']+'\n\n'+out+'\n\n품질·무료 참여·지급 조건 별도 검증 필요. 신청·제출 없음.')
+                          notify('We Market Agent v1.1 자동 초안 (미제출)\n표시 순보상: '+money(x['netReward'])+' USDC\nhttps://taskmarket.dev/tasks/'+x['id']+'\n\n'+out+'\n\n품질·무료 참여·지급 조건 별도 검증 필요. 신청·제출 없음.')
                           seen[key]=now().isoformat(); made+=1
                       else: dr['초안 검사 불통과']+=1
                   except Exception: dr['초안 처리 오류']+=1
@@ -423,7 +423,7 @@ jobs:
                   out.append(line)
               return '\n'.join(out)+tail
           def compose(a,b,w,stamp):
-              head='We Market Agent v1.0 | 통합 시장 보고\n'+stamp
+              head='We Market Agent v1.1 | 통합 시장 보고\n'+stamp
               foot='표시 보상은 미확정. 실제 신청·제출·송금 없음. 조회 실패는 0건이 아님.'
               return '\n\n'.join([head,fit(a,1600),fit(b,1600),w,foot])
           assert units(compose('가'*3000,'나'*3000,'WURK: 집계 미수신','12/09 22:00 KST'))<=3900
@@ -449,19 +449,7 @@ jobs:
           assert units(msg)<=3900
           print('Combined report prepared; WURK snapshot:', 'received' if w.startswith('WURK: 조회') else 'unavailable or stale',flush=True)
           print('Sources:', 'scout-report.txt exists' if Path('scout-report.txt').exists() else 'scout missing', 'markets-report.txt exists' if Path('markets-report.txt').exists() else 'markets missing',flush=True)
-          if os.getenv('REPORT_MODE')!='live':
-              print('Preview mode: no Telegram report, no AI call',flush=True)
-          else:
-              token=os.getenv('TELEGRAM_BOT_TOKEN',''); chat=os.getenv('TELEGRAM_CHAT_ID','')
-              if not re.fullmatch(r'\d+:[A-Za-z0-9_-]+',token) or not re.fullmatch(r'-?\d+',chat): raise SystemExit('Telegram configuration invalid')
-              class NoRedirect(urllib.request.HTTPRedirectHandler):
-                  def redirect_request(self,*a,**kw): return None
-              try:
-                  req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendMessage',data=json.dumps({'chat_id':chat,'text':msg,'link_preview_options':{'is_disabled':True}}).encode(),headers={'Content-Type':'application/json'},method='POST')
-                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=20) as response:
-                      if json.load(response).get('ok') is not True: raise ValueError('notification')
-              except Exception: raise SystemExit('Telegram report unconfirmed') from None
-              print('Unified Telegram report delivered',flush=True)
+          print('Market report stored for We dashboard and internal meeting; no standalone periodic Telegram message.',flush=True)
           if not Path('scout-report.txt').exists() or not Path('markets-report.txt').exists(): raise SystemExit('Partial scan failed; do not disable legacy reports')
           PY
       - name: Save full public-market summary
