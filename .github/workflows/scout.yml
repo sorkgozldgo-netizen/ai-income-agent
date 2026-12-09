@@ -1,10 +1,6 @@
 name: AI Income Agent v0.8
 "on":
-  push:
-    paths: ['.github/workflows/scout.yml']
   workflow_dispatch:
-  schedule:
-    - cron: '17 1,7,13,19 * * *'
 permissions:
   contents: read
 concurrency:
