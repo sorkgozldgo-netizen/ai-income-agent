@@ -9,6 +9,8 @@ name: We Market Agent v1.0
         default: preview
   push:
     paths: ['.github/workflows/we-market-agent.yml']
+  schedule:
+    - cron: '17 1,7,13,19 * * *'
 permissions:
   contents: read
   actions: read
@@ -25,7 +27,7 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      REPORT_MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'preview' }}
+      REPORT_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'live' || inputs.mode || 'preview' }}
       FREE_GEMINI: ${{ (github.event_name == 'schedule' || inputs.mode == 'live') && vars.TASKMARKET_FREE_GEMINI || 'false' }}
     steps:
       - uses: actions/cache/restore@v4
