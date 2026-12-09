@@ -1,4 +1,4 @@
-name: We Market Agent v1.0
+name: We Market Agent v1.1 - internal data
 "on":
   workflow_dispatch:
     inputs:
@@ -27,7 +27,7 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-      REPORT_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'live' || inputs.mode || 'preview' }}
+      REPORT_MODE: ${{ github.event_name == 'schedule' && 'live' || inputs.mode || 'preview' }}
       FREE_GEMINI: ${{ (github.event_name == 'schedule' || inputs.mode == 'live') && vars.TASKMARKET_FREE_GEMINI || 'false' }}
     steps:
       - uses: actions/cache/restore@v4
@@ -217,6 +217,8 @@ jobs:
               report+='\n\nAPI 표시값이며 실제 지급·수수료·AI 허용 검증 필요. 자동 제출하지 않음.'
               STATE.write_text(json.dumps(dict(list(seen.items())[-1000:])))
               Path('scout-report.txt').write_text(report,encoding='utf-8')
+              metrics={'github':{'listed':gh_count,'candidates':len(gh_candidates),'excluded':dict(gr)},'taskmarket':{'listed':len(rows),'reviewed':checked,'candidates':len(candidates),'manual':len(manual),'excluded':dict(mr),'draft_excluded':dict(dr)},'links':[{'market':'TaskMarket','url':'https://taskmarket.dev/tasks/'+x['id'],'reward':money(x['netReward']),'asset':'USDC','kind':'manual' if why else 'draft'} for x,why in ([(x,None) for x in candidates[:3]]+manual[:3])]+[{'market':'GitHub','url':url,'reward':amount,'asset':'USD_or_stablecoin_unverified','kind':'manual'} for url,amount in gh_candidates[:3]]}
+              Path('scout-metrics.json').write_text(json.dumps(metrics,ensure_ascii=False),encoding='utf-8')
               print('Scout report prepared. No submissions or payments.')
           
           if __name__=='__main__':
@@ -314,6 +316,7 @@ jobs:
                   category = '가스비 필요·무자본 참여 보류'
               return None, (price, title, ident, category, funding)
           
+          METRICS={}
           def scan(name, url, key):
               rejected, categories = Counter(), Counter()
               found = []
@@ -333,6 +336,7 @@ jobs:
                           categories[result[3]] += 1
                   except Exception:
                       rejected['필드 누락·형식 오류'] += 1
+              METRICS[name]={'listed':min(len(data),100),'candidates':len(found),'excluded':dict(rejected),'categories':dict(categories),'links':[{'market':name,'id':ident,'reward':str(price),'asset':'USDC','kind':'manual'} for price,title,ident,category,funding in sorted(found,key=lambda x:x[0],reverse=True)[:3]]}
               found.sort(key=lambda x: (x[4] == 'API 예치 표시', x[0]), reverse=True)
               summary = f'{name}: 조회 {min(len(data),100)} / 검토 {len(found)}'
               for k,v in categories.items():
@@ -367,6 +371,7 @@ jobs:
               ])
               from pathlib import Path
               Path('markets-report.txt').write_text(report,encoding='utf-8')
+              Path('markets-metrics.json').write_text(json.dumps(METRICS,ensure_ascii=False),encoding='utf-8')
               print('New market report prepared')
           
           if __name__ == '__main__':
@@ -428,6 +433,18 @@ jobs:
           w=wurk()
           full='\n\n'.join(['We Market Agent v1.0 | '+stamp,a,b,w])
           Path('market-report.txt').write_text(full,encoding='utf-8')
+          def metrics_file(path):
+              try:
+                  p=Path(path)
+                  if p.stat().st_size>40000: raise ValueError('size')
+                  d=json.loads(p.read_text())
+                  return d if isinstance(d,dict) else {}
+              except Exception: return {}
+          sc=metrics_file('scout-metrics.json'); mk=metrics_file('markets-metrics.json')
+          wk=metrics_file('wurk-summary/wurk-summary.json') if w.startswith('WURK: 조회') else None
+          snap={'schema':1,'run_id':int(os.environ['GITHUB_RUN_ID']),'scanned_at':dt.datetime.now(dt.timezone.utc).isoformat(),'github':sc.get('github'),'taskmarket':sc.get('taskmarket'),'moltjobs':mk.get('MoltJobs'),'clawlancer':mk.get('Clawlancer'),'wurk':wk,'links':sc.get('links',[])}
+          Path('market-metrics.json').write_text(json.dumps(snap,ensure_ascii=False),encoding='utf-8')
+          print('Structured market snapshot created',flush=True)
           msg=compose(a,b,w,stamp)
           assert units(msg)<=3900
           print('Combined report prepared; WURK snapshot:', 'received' if w.startswith('WURK: 조회') else 'unavailable or stale',flush=True)
@@ -452,5 +469,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: market-report
-          path: market-report.txt
+          path: |
+            market-report.txt
+            market-metrics.json
           retention-days: 2
