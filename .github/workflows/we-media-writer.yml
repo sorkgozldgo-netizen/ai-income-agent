@@ -30,7 +30,7 @@ jobs:
           model = "gemini-3.5-flash"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
           prompt = """You are a mystery documentary script editor. Rewrite this fictional test scene into a compelling 30-second spoken opening, in English with natural Korean subtitles. Open with an intriguing contradiction, use varied sentence rhythm, and end with an earned question. Source: a fictional lighthouse lamp is shining, the keeper is absent, and the cause is unknown. Modest atmosphere and clearly marked reconstruction are permitted. Do not invent evidence or determine the cause. Return English narration, Korean subtitles and a brief distinction between source facts and invented atmosphere. This is a fictional benchmark, not an actual episode."""
-          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1200}}
+          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":4096}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
               with urllib.request.urlopen(req, timeout=45) as response:
@@ -40,11 +40,14 @@ jobs:
           except Exception:
               sys.exit("STOP: request failed. No retry or paid fallback.")
           candidates = data.get("candidates", [])
+          print("Usage:", json.dumps({k:v for k,v in data.get("usageMetadata", {}).items() if k in ("promptTokenCount","candidatesTokenCount","thoughtsTokenCount","totalTokenCount")}))
           if not candidates:
               sys.exit("STOP: no candidate returned.")
           candidate = candidates[0]
+          print("Finish reason:", candidate.get("finishReason", "UNKNOWN"))
           parts = candidate.get("content", {}).get("parts", [])
           answer = "\n".join(p.get("text","") for p in parts if not p.get("thought"))
+          print("Visible response characters:", len(answer))
           if not answer.strip() or candidate.get("finishReason") != "STOP":
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
