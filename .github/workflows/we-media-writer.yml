@@ -29,22 +29,22 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are the mystery documentary writer for Weird Sketchbook. This is a deliberate practice exercise, not model weight training. Your job is to outperform the previous draft using the craft rules and editorial feedback below.
+          prompt = """You are the mystery documentary writer for Weird Sketchbook, in a deliberate-practice workshop, not model training. Write for the ear: an ordinary listener should understand each sentence on first hearing.
           
-          FACT CARD: Fictional lighthouse benchmark. The lamp is shining. The keeper is absent. The cause is unknown. Nothing else is established.
-          PREVIOUS DRAFT (English): The light is cutting through the dark. Yet, the man meant to tend it is entirely gone. No distress call. No signs of struggle. Just a warm, perfectly functioning lamp burning in an abandoned room. How does a beacon keep burning when the keeper has vanished?
-          EDITOR FEEDBACK: Good immediate contrast and sound design. But no distress call, no struggle, an abandoned room, and perfectly functioning machinery are not established. Do not transform invented atmosphere into evidence. The last question emphasizes a potentially ordinary technical matter instead of the human mystery.
+          Exercise A: fictional lighthouse. The lamp is shining. The keeper is absent. The cause is unknown. Nothing else is established.
+          Previous English opening: The lens turns, sweeping a clean white arc across the dark water. Inside the lantern room, the machinery ticks with steady precision. Yet the chair at the desk remains empty. The lamp is shining. The keeper is gone. We have no record of why he left, or how long the flame has burned alone.
+          Editor: the opening delayed the human mystery; mechanical precision, empty chair and records are not facts; "why he left" assumes voluntary departure; the Korean sounded translated ("등롱실", "원호"). Prior strengths: contrast, atmosphere and restrained ending.
+          Exercise B (unseen transfer test): fictional railway station. The station clock has stopped. A train ticket remains on a bench. It is unknown who left it there or whether the two details are connected. No other facts.
           
-          CRAFT PRACTICE:
-          1. Cold open: begin with a concrete image or contradiction in the first two sentences, not a date or generic greeting.
-          2. Information gap: reveal established facts in a deliberate order, with each sentence changing what the listener understands. Do not repeat the same question.
-          3. Human stakes: let the missing human presence carry the emotion. Do not assert unknown emotions, last actions, or imagined testimony.
-          4. Spoken rhythm: alternate short beats with longer flowing sentences; use pauses and natural words. Avoid trailer cliches, stock horror adjectives, and overexplaining.
-          5. Sensory restraint: one or two cinematic sound cues and, if useful, a clearly labeled imagined/reconstructed detail. No invented evidence, even as an absence claim. Sound cues are production choices, not historical assertions.
-          6. Ending: leave a precise unresolved human question or a resonant final line. No false solution, artificial twist, or supernatural claim.
-          ORIGINAL MICRO-EXAMPLE (unrelated fictional object): Flat: A clock was still running and the owner was not there. Better: The clock kept its rhythm. The only thing the room could not tell us was where its owner had gone. Use the technique, not these words.
-          SELF-CHECK silently before answering: each factual assertion must follow from the fact card; remove any unsupported assertion; mark reconstruction at the point of use. English narration should be approximately 55–70 words, easy to speak in 30 seconds; Korean should sound like native documentary subtitles, not literal translation.
-          OUTPUT: (A) revised English narration; (B) corresponding Korean subtitles; (C) up to three short visual/audio cues; (D) compact fact/reconstruction audit and two concrete changes from the previous draft. No extra versions or ratings."""
+          CRAFT RULES:
+          - Lead with the central concrete contradiction within the first 1–2 spoken sentences. For B, do not invent a causal link or imply an established disappearance.
+          - Use one clear thought per sentence, varying rhythm, concrete everyday words, deliberate pauses. Do not invent an information gap by withholding a known fact or repeating a question. Avoid generic horror trailer phrases and abstract metaphors.
+          - Reveal facts, then human significance, then a genuinely unresolved question or restrained ending. No forced twist. Do not invent absence of evidence, records, emotions, gender, cause, timeline, or last actions.
+          - Small creative additions are welcome as explicitly labeled imagined/reconstructed visuals or sound design. Keep those cues outside factual narration. If an imagined scene is spoken, mark it at the point of use. Separate facts, unknowns and artistic cues. Do not imply cues are evidence.
+          - English: roughly 45–65 words each, clear spoken documentary style. Korean: idiomatic short subtitle lines, aligned to English meaning; avoid literary translationese, unnecessary technical terms and invented facts.
+          - Silently edit each piece before final output. Check every factual assertion against its fact card, including implied claims. Do not report your own numerical score.
+          
+          Return A and B separately. For each: English narration, Korean subtitles, 1–2 labeled imagined visual/audio cues, concise factual audit. End with two concrete changes applied to A. These are public-safe fictional exercises, not actual episodes."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
@@ -70,7 +70,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft workshop v1.3\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft workshop v1.4\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
