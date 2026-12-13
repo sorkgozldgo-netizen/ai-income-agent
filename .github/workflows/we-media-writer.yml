@@ -1,0 +1,56 @@
+name: We Media Writer - Free Pilot
+on:
+  workflow_dispatch:
+    inputs:
+      free_tier_confirmed:
+        description: 'I verified the existing Gemini project is currently Free Tier, without billing'
+        required: true
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: we-media-writer-pilot
+  cancel-in-progress: false
+jobs:
+  writer-test:
+    if: ${{ inputs.free_tier_confirmed == true && vars.TASKMARKET_FREE_GEMINI == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: One free-tier candidate call using public sample
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error
+          key = os.environ.get("GEMINI_API_KEY", "")
+          if not key:
+              sys.exit("STOP: existing Gemini secret not configured.")
+          model = "gemini-3.5-flash"
+          # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
+          prompt = """You are a mystery documentary script editor. Rewrite this fictional test scene into a compelling 30-second spoken opening, in English with natural Korean subtitles. Open with an intriguing contradiction, use varied sentence rhythm, and end with an earned question. Source: a fictional lighthouse lamp is shining, the keeper is absent, and the cause is unknown. Modest atmosphere and clearly marked reconstruction are permitted. Do not invent evidence or determine the cause. Return English narration, Korean subtitles and a brief distinction between source facts and invented atmosphere. This is a fictional benchmark, not an actual episode."""
+          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1200}}
+          req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
+          try:
+              with urllib.request.urlopen(req, timeout=45) as response:
+                  data = json.load(response)
+          except urllib.error.HTTPError as exc:
+              sys.exit("STOP: Gemini HTTP "+str(exc.code)+". No retry or paid fallback.")
+          except Exception:
+              sys.exit("STOP: request failed. No retry or paid fallback.")
+          candidates = data.get("candidates", [])
+          if not candidates:
+              sys.exit("STOP: no candidate returned.")
+          candidate = candidates[0]
+          parts = candidate.get("content", {}).get("parts", [])
+          answer = "\n".join(p.get("text","") for p in parts if not p.get("thought"))
+          if not answer.strip() or candidate.get("finishReason") != "STOP":
+              sys.exit("STOP: incomplete or empty output.")
+          # Public repository: only a synthetic benchmark can be included in the run summary.
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+              out.write("# We Media Writer pilot\n\nModel: "+model+"\n\n")
+              out.write(answer.replace(key,"[REDACTED]")+"\n")
+              out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
+          print("Pilot response received; inspect run summary. No retry, fallback, or TTS.")
+          PY
