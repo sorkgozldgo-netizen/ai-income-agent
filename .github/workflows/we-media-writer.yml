@@ -29,21 +29,22 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are the storyteller for a mystery documentary channel. This is a fictional craft workshop, not model training. Tell a story to a friend, using concrete details from the supplied story card. Aim for a human, compelling spoken performance rather than a factual inventory or a poetic trailer. The editor will independently verify facts, so do not spend your output on grading yourself or adding inline citations.
+          prompt = """You are the mystery documentary storyteller for Weird Sketchbook. This is the final short-format calibration before longer production trials, not model-weight training. All source cards below are fictional and public-safe.
           
-          A — REPEAT BENCHMARK (30 seconds):
-          Every morning, a village librarian opens the library. One morning, a returned book contains a handwritten note: "Please keep this until Friday." The note is unsigned. Friday passes without anyone claiming the note. The author and meaning remain unknown.
-          Previous draft began with a generic description of the library, revealed the note, and ended with an invented empty desk and a vague unanswered question. Keep the note's exact wording and the deadline. Try a more immediate opening and a memorable ending grounded in that deadline. Do not invent a claimant, desk, meeting, or explanation.
+          REPEAT A (30 seconds): A village librarian opens the library every morning. One morning a returned book contains a handwritten note: "Please keep this until Friday." It is unsigned. Friday passes without anyone claiming it. Its author and meaning are unknown.
+          Previous draft had a strong opening with the note but added a hurried hand, a note slipping out, a location and weekend waiting that were not in the card. Keep the exact note wording and deadline. Make the deadline the payoff. Do not add those details as fact.
           
-          B — NEW LONGER STORY (approximately 60 seconds):
-          Fictional source card: A village museum held an exhibition of letters donated by residents. One visitor recognized the handwriting on a letter as her grandmother's. The letter was addressed to a person whose name she did not recognize. The museum's donation register recorded the donor but did not explain the relationship. The visitor returned with a family album. A photograph in it showed her grandmother beside an unidentified person. No one has established whether that person was the letter's recipient. The identity of the recipient and the relationship remain unknown. These are all the established fictional facts.
-          Use the actual change in knowledge across the events to create momentum. Build curiosity rather than inventing a twist or connecting the person in the photograph to the letter as fact.
+          REPEAT B (60 seconds): A village museum held an exhibition of letters donated by residents. One visitor recognized the handwriting on a letter as her grandmother's. The letter was addressed to a person whose name she did not recognize. The museum's donation register recorded the donor but did not explain the relationship. The visitor returned with a family album. A photograph showed her grandmother beside an unidentified person. No one has established whether that person was the letter's recipient. The recipient's identity and relationship remain unknown.
+          Previous draft opened well ("The handwriting belonged to her grandmother") and built a chain of discoveries. Weaknesses: long sentences, literal Korean, unsupported details about sitting, going home, instant recognition and today. Keep the compelling chain; do not claim these embellishments as facts.
           
-          Craft: find the striking detail and open there; each subsequent sentence must add an event, context, implication, or a meaningful turn. Use plain spoken language, varied rhythm, and precise questions only when useful. An imagined sensory detail is welcome if clearly marked as a reconstruction in a separate production cue (or explicitly introduced as imagination in narration). Do not add evidence, identities, motives, dialogue, or timelines as established facts. End with a concrete unresolved detail, not a stock phrase such as "a question that refuses to close."
+          Write both as if you are telling an intriguing story to one friend. The narrative should be engaging, not a summary. Each discovery changes the listener's understanding. Let specific objects carry the emotion; use simple words and deliberate pauses. Open with the most interesting established detail. Avoid generic mystery slogans and repeated information. End with a grounded memorable beat, not a solution.
           
-          Original unrelated example of technique: Instead of "An unusual mystery began in a quiet village," try "The envelope had an address, but no name. It was that missing name that made the letter worth keeping." Use the craft, not this invented object or its facts.
-          
-          Output A and B: clean English narration (A about 50–65 words, B about 100–125 words); corresponding idiomatic Korean subtitles, not a word-for-word translation; up to two separately labeled imagined sound/visual cues per exercise. A short final note listing any invented details, or "none in narration." No self-assigned scores, inline fact tags, alternate versions or extra analysis. Both stories are fictional public-safe samples."""
+          For reference, here is an original EDITOR EXAMPLE of spoken rhythm and ending for B (not additional evidence):
+          "She knew that handwriting. It was her grandmother's. But she didn't know the name of the person the letter was meant for. ... The photograph had given her something new to look at, not a name she could put on the letter."
+          Natural Korean rhythm example: "할머니의 글씨였습니다. 그런데 편지를 받는 사람의 이름은 처음 보는 이름이었습니다." Use these techniques, not necessarily these words. Provide a fresh version of each story.
+          Make a separate Korean localization pass: read the English for meaning and retell it naturally in Korean, preserving every fact and uncertainty. Prefer short spoken clauses rather than long translated sentences. Korean subtitles should not introduce claims absent from English.
+          Small creative details are encouraged as separately labeled imagined visual/audio cues. If an invented moment enters narration, signal reconstruction there. Never invent evidence, identities, motives or events as established facts. An independent editor, not you, will decide factual accuracy.
+          Output only: A English 45–65 words, Korean subtitles, up to two labeled imagined cues; B English 95–125 words, Korean subtitles, up to two labeled imagined cues. Finish with a brief list of any creative additions used in narration. Do not assign scores or include inline fact tags."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
@@ -69,7 +70,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft workshop v1.6\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft workshop v1.7\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
