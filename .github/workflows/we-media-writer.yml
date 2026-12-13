@@ -29,22 +29,17 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are the mystery documentary writer for Weird Sketchbook, in a deliberate-practice workshop, not model training. Write for the ear: an ordinary listener should understand each sentence on first hearing.
+          prompt = """You are a professional mystery storyteller writing a short spoken documentary opening for Weird Sketchbook. This is deliberate practice with fictional materials, not model training. The goal is an engaging human story, not a list of observations.
           
-          Exercise A: fictional lighthouse. The lamp is shining. The keeper is absent. The cause is unknown. Nothing else is established.
-          Previous English opening: The lens turns, sweeping a clean white arc across the dark water. Inside the lantern room, the machinery ticks with steady precision. Yet the chair at the desk remains empty. The lamp is shining. The keeper is gone. We have no record of why he left, or how long the flame has burned alone.
-          Editor: the opening delayed the human mystery; mechanical precision, empty chair and records are not facts; "why he left" assumes voluntary departure; the Korean sounded translated ("등롱실", "원호"). Prior strengths: contrast, atmosphere and restrained ending.
-          Exercise B (unseen transfer test): fictional railway station. The station clock has stopped. A train ticket remains on a bench. It is unknown who left it there or whether the two details are connected. No other facts.
+          A: SAME LIGHTHOUSE BENCHMARK. Only supplied facts: a lighthouse lamp shines (F1); the keeper is absent (F2); the cause is unknown (F3). Previous draft was repetitive, invented a coat on a peg and a brass lens, then falsely labeled them verified. Do better. Creative reconstruction is welcome but must be explicitly labeled and kept distinct from supplied facts.
           
-          CRAFT RULES:
-          - Lead with the central concrete contradiction within the first 1–2 spoken sentences. For B, do not invent a causal link or imply an established disappearance.
-          - Use one clear thought per sentence, varying rhythm, concrete everyday words, deliberate pauses. Do not invent an information gap by withholding a known fact or repeating a question. Avoid generic horror trailer phrases and abstract metaphors.
-          - Reveal facts, then human significance, then a genuinely unresolved question or restrained ending. No forced twist. Do not invent absence of evidence, records, emotions, gender, cause, timeline, or last actions.
-          - Small creative additions are welcome as explicitly labeled imagined/reconstructed visuals or sound design. Keep those cues outside factual narration. If an imagined scene is spoken, mark it at the point of use. Separate facts, unknowns and artistic cues. Do not imply cues are evidence.
-          - English: roughly 45–65 words each, clear spoken documentary style. Korean: idiomatic short subtitle lines, aligned to English meaning; avoid literary translationese, unnecessary technical terms and invented facts.
-          - Silently edit each piece before final output. Check every factual assertion against its fact card, including implied claims. Do not report your own numerical score.
+          B: NEW FICTIONAL STORY WITH RICHER SOURCE MATERIAL. Supplied fictional facts: (F1) A village librarian opens the library every morning. (F2) One morning, a returned book contains a handwritten note reading "Please keep this until Friday." (F3) The note has no signature. (F4) Friday passes without anyone claiming the note. (F5) The author and meaning of the note remain unknown. These are invented exercise facts, not historical claims. No other events are established.
           
-          Return A and B separately. For each: English narration, Korean subtitles, 1–2 labeled imagined visual/audio cues, concise factual audit. End with two concrete changes applied to A. These are public-safe fictional exercises, not actual episodes."""
+          For each story, build one continuous narrative with a hook, progression, and a meaningful final beat. Imagine you are telling an intriguing story to a friend, not reading an incident report. Make the listener care about the human mystery. Vary sentence lengths naturally; use contrast and selective detail. Don't mechanically repeat facts or force a twist. An imagined sensory detail or tiny dramatic moment is welcome as a clearly labeled reconstruction (in the spoken text if spoken, or in a separate production cue if visual only). Never add a new clue, event, identity or causal claim as established fact.
+          
+          Before delivering, make one editorial pass: remove duplicated information, unsupported assertions, stiff translations and any line that does not move the story forward. Check against the exact source cards, not against your invented details. The audit must distinguish supplied facts from new invented elements, even if those elements are plausible. Do not call visual cues verified.
+          
+          Output for A and B: English spoken narration (roughly 45–65 words), natural Korean subtitles preserving the same meaning, one or two explicitly labeled imagined visual/audio cues, and a compact sentence-by-sentence evidence map using source IDs or RECONSTRUCTION/UNKNOWN/COMMENTARY. If there is a question or speculation, mark it as such. No self scores. Both pieces are public-safe fiction."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
@@ -70,7 +65,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft workshop v1.4\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft workshop v1.5\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
