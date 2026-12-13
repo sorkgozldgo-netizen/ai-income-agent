@@ -29,23 +29,33 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are the mystery documentary storyteller for Weird Sketchbook. This is the final short-format calibration before longer production trials, not model-weight training. All source cards below are fictional and public-safe.
+          prompt = """You are the lead mystery documentary storyteller for Weird Sketchbook. This is a LONG-FORM PRODUCTION REHEARSAL, using an entirely fictional public-safe story, not a historical event or an unpublished episode. Write a complete English narration first. Korean localization will be a separate editorial pass after approval.
           
-          REPEAT A (30 seconds): A village librarian opens the library every morning. One morning a returned book contains a handwritten note: "Please keep this until Friday." It is unsigned. Friday passes without anyone claiming it. Its author and meaning are unknown.
-          Previous draft had a strong opening with the note but added a hurried hand, a note slipping out, a location and weekend waiting that were not in the card. Keep the exact note wording and deadline. Make the deadline the payoff. Do not add those details as fact.
+          SOURCE CARD: THE TWO NAMES IN THE ARCHIVE (fictional).
+          1. A small coastal town museum announces an exhibition of donated personal letters.
+          2. A visitor, Anna, recognizes her late grandmother's handwriting on a displayed letter.
+          3. The addressee is named Clara Vale, a name Anna does not recognize. The letter is dated 14 May 1956.
+          4. Its supplied excerpt reads exactly: "I hope the garden is still there. I have kept your photograph."
+          5. The donation register identifies the donor as the family of a retired schoolteacher. It does not record how the family obtained the letter.
+          6. Anna returns with a family album. A photograph shows her grandmother beside an unidentified person in front of a garden gate.
+          7. On the photograph's back are the initials C.V. and the year 1956. No full name appears.
+          8. Another album photograph shows a garden gate but no people. No location is recorded for either image.
+          9. The museum curator finds a town directory for 1956. It lists two people named Clara Vale, one associated with a stationery shop, the other with a boarding house.
+          10. The directory does not establish whether either person received the letter.
+          11. The stationery shop's surviving records contain business entries but no personal correspondence.
+          12. The boarding house register has several missing pages. The cause and timing of the missing pages are unknown.
+          13. Anna finds a second letter in the family papers. It is unsigned and undated. Its supplied excerpt reads exactly: "Thank you for remembering."
+          14. There is no established connection between the second letter and the museum letter.
+          15. A map of the town from 1956 shows several gardens. None has been identified as the garden in the photographs or the letter.
+          16. Anna shares copies of the two photographs and the museum letter with the curator.
+          17. At the end of the fictional case, the curator has documented the sources but cannot establish the recipient's identity, the relationship, or the location of the garden.
+          18. There is no evidence of crime, disappearance or supernatural events. This is an unresolved personal-history mystery.
+          All facts are limited to this card. Do not present invented clues or resolutions as established facts.
           
-          REPEAT B (60 seconds): A village museum held an exhibition of letters donated by residents. One visitor recognized the handwriting on a letter as her grandmother's. The letter was addressed to a person whose name she did not recognize. The museum's donation register recorded the donor but did not explain the relationship. The visitor returned with a family album. A photograph showed her grandmother beside an unidentified person. No one has established whether that person was the letter's recipient. The recipient's identity and relationship remain unknown.
-          Previous draft opened well ("The handwriting belonged to her grandmother") and built a chain of discoveries. Weaknesses: long sentences, literal Korean, unsupported details about sitting, going home, instant recognition and today. Keep the compelling chain; do not claim these embellishments as facts.
+          Use the strengths from the short workshops: open with a striking concrete detail, let discoveries change the listener's understanding, use natural spoken rhythms and an earned ending. Improve on the weaknesses: no repetitive filler, stiff language, unsupported physical details, shifts of meaning, or vague mystery slogans. Avoid artificial suspense, melodrama and unnecessary questions. Tell the story as if speaking to one interested friend. Give the human significance of the mystery room to breathe, without claiming unknown feelings or motives as facts. A small imagined scene or sensory detail is welcome if explicitly signaled as reconstruction when spoken. Otherwise keep invented atmosphere in clearly labeled nonspoken production cues. Discuss possible interpretations only as possibilities and distinguish evidence from inference. The editor will verify independently.
           
-          Write both as if you are telling an intriguing story to one friend. The narrative should be engaging, not a summary. Each discovery changes the listener's understanding. Let specific objects carry the emotion; use simple words and deliberate pauses. Open with the most interesting established detail. Avoid generic mystery slogans and repeated information. End with a grounded memorable beat, not a solution.
-          
-          For reference, here is an original EDITOR EXAMPLE of spoken rhythm and ending for B (not additional evidence):
-          "She knew that handwriting. It was her grandmother's. But she didn't know the name of the person the letter was meant for. ... The photograph had given her something new to look at, not a name she could put on the letter."
-          Natural Korean rhythm example: "할머니의 글씨였습니다. 그런데 편지를 받는 사람의 이름은 처음 보는 이름이었습니다." Use these techniques, not necessarily these words. Provide a fresh version of each story.
-          Make a separate Korean localization pass: read the English for meaning and retell it naturally in Korean, preserving every fact and uncertainty. Prefer short spoken clauses rather than long translated sentences. Korean subtitles should not introduce claims absent from English.
-          Small creative details are encouraged as separately labeled imagined visual/audio cues. If an invented moment enters narration, signal reconstruction there. Never invent evidence, identities, motives or events as established facts. An independent editor, not you, will decide factual accuracy.
-          Output only: A English 45–65 words, Korean subtitles, up to two labeled imagined cues; B English 95–125 words, Korean subtitles, up to two labeled imagined cues. Finish with a brief list of any creative additions used in narration. Do not assign scores or include inline fact tags."""
-          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
+          STRUCTURE: six chapters with a cold open, introduction of the letter, family album discovery, two possible names, limits of the records, and a thoughtful unresolved ending. Use transitions and callbacks to the exact supplied letter excerpt. Do not summarize the same facts repeatedly to fill time. Target 1200–1450 spoken English words (roughly 9–12 minutes depending on delivery). If the material cannot sustain that length naturally, write a shorter complete story rather than inventing or padding. Use simple chapter headings, clearly mark any nonspoken visual or sound cues, and end with a final spoken line. No Korean, self-rating, lengthy audit, alternative draft, or extra commentary. Output the full narration in one response."""
+          payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":3000,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
               with urllib.request.urlopen(req, timeout=120) as response:
@@ -70,7 +80,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft workshop v1.7\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft long-form rehearsal v1.8\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
