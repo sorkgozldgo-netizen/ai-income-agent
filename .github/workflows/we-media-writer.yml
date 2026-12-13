@@ -29,17 +29,21 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are a professional mystery storyteller writing a short spoken documentary opening for Weird Sketchbook. This is deliberate practice with fictional materials, not model training. The goal is an engaging human story, not a list of observations.
+          prompt = """You are the storyteller for a mystery documentary channel. This is a fictional craft workshop, not model training. Tell a story to a friend, using concrete details from the supplied story card. Aim for a human, compelling spoken performance rather than a factual inventory or a poetic trailer. The editor will independently verify facts, so do not spend your output on grading yourself or adding inline citations.
           
-          A: SAME LIGHTHOUSE BENCHMARK. Only supplied facts: a lighthouse lamp shines (F1); the keeper is absent (F2); the cause is unknown (F3). Previous draft was repetitive, invented a coat on a peg and a brass lens, then falsely labeled them verified. Do better. Creative reconstruction is welcome but must be explicitly labeled and kept distinct from supplied facts.
+          A — REPEAT BENCHMARK (30 seconds):
+          Every morning, a village librarian opens the library. One morning, a returned book contains a handwritten note: "Please keep this until Friday." The note is unsigned. Friday passes without anyone claiming the note. The author and meaning remain unknown.
+          Previous draft began with a generic description of the library, revealed the note, and ended with an invented empty desk and a vague unanswered question. Keep the note's exact wording and the deadline. Try a more immediate opening and a memorable ending grounded in that deadline. Do not invent a claimant, desk, meeting, or explanation.
           
-          B: NEW FICTIONAL STORY WITH RICHER SOURCE MATERIAL. Supplied fictional facts: (F1) A village librarian opens the library every morning. (F2) One morning, a returned book contains a handwritten note reading "Please keep this until Friday." (F3) The note has no signature. (F4) Friday passes without anyone claiming the note. (F5) The author and meaning of the note remain unknown. These are invented exercise facts, not historical claims. No other events are established.
+          B — NEW LONGER STORY (approximately 60 seconds):
+          Fictional source card: A village museum held an exhibition of letters donated by residents. One visitor recognized the handwriting on a letter as her grandmother's. The letter was addressed to a person whose name she did not recognize. The museum's donation register recorded the donor but did not explain the relationship. The visitor returned with a family album. A photograph in it showed her grandmother beside an unidentified person. No one has established whether that person was the letter's recipient. The identity of the recipient and the relationship remain unknown. These are all the established fictional facts.
+          Use the actual change in knowledge across the events to create momentum. Build curiosity rather than inventing a twist or connecting the person in the photograph to the letter as fact.
           
-          For each story, build one continuous narrative with a hook, progression, and a meaningful final beat. Imagine you are telling an intriguing story to a friend, not reading an incident report. Make the listener care about the human mystery. Vary sentence lengths naturally; use contrast and selective detail. Don't mechanically repeat facts or force a twist. An imagined sensory detail or tiny dramatic moment is welcome as a clearly labeled reconstruction (in the spoken text if spoken, or in a separate production cue if visual only). Never add a new clue, event, identity or causal claim as established fact.
+          Craft: find the striking detail and open there; each subsequent sentence must add an event, context, implication, or a meaningful turn. Use plain spoken language, varied rhythm, and precise questions only when useful. An imagined sensory detail is welcome if clearly marked as a reconstruction in a separate production cue (or explicitly introduced as imagination in narration). Do not add evidence, identities, motives, dialogue, or timelines as established facts. End with a concrete unresolved detail, not a stock phrase such as "a question that refuses to close."
           
-          Before delivering, make one editorial pass: remove duplicated information, unsupported assertions, stiff translations and any line that does not move the story forward. Check against the exact source cards, not against your invented details. The audit must distinguish supplied facts from new invented elements, even if those elements are plausible. Do not call visual cues verified.
+          Original unrelated example of technique: Instead of "An unusual mystery began in a quiet village," try "The envelope had an address, but no name. It was that missing name that made the letter worth keeping." Use the craft, not this invented object or its facts.
           
-          Output for A and B: English spoken narration (roughly 45–65 words), natural Korean subtitles preserving the same meaning, one or two explicitly labeled imagined visual/audio cues, and a compact sentence-by-sentence evidence map using source IDs or RECONSTRUCTION/UNKNOWN/COMMENTARY. If there is a question or speculation, mark it as such. No self scores. Both pieces are public-safe fiction."""
+          Output A and B: clean English narration (A about 50–65 words, B about 100–125 words); corresponding idiomatic Korean subtitles, not a word-for-word translation; up to two separately labeled imagined sound/visual cues per exercise. A short final note listing any invented details, or "none in narration." No self-assigned scores, inline fact tags, alternate versions or extra analysis. Both stories are fictional public-safe samples."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
@@ -65,7 +69,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft workshop v1.5\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft workshop v1.6\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
