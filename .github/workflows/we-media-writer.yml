@@ -54,6 +54,16 @@ jobs:
           
           Use the strengths from the short workshops: open with a striking concrete detail, let discoveries change the listener's understanding, use natural spoken rhythms and an earned ending. Improve on the weaknesses: no repetitive filler, stiff language, unsupported physical details, shifts of meaning, or vague mystery slogans. Avoid artificial suspense, melodrama and unnecessary questions. Tell the story as if speaking to one interested friend. Give the human significance of the mystery room to breathe, without claiming unknown feelings or motives as facts. A small imagined scene or sensory detail is welcome if explicitly signaled as reconstruction when spoken. Otherwise keep invented atmosphere in clearly labeled nonspoken production cues. Discuss possible interpretations only as possibilities and distinguish evidence from inference. The editor will verify independently.
           
+          EDITORIAL REVISION — v1.9. The previous full-length draft reached the target length but failed important fact checks. Rewrite the SAME fictional story from the card. Preserve its strong sequence of discoveries and poignant ending. Fix these verified errors:
+          - Start with Anna recognizing her grandmother's handwriting and the unfamiliar recipient, not a lecture on ink and paper.
+          - The supplied first excerpt is 12 English words; it is only an excerpt, not necessarily the complete letter. The second supplied excerpt is also not necessarily the complete letter.
+          - The photograph shows grandmother BESIDE an unidentified person; do not claim the person was cropped out, invisible or identifiable. A second photograph shows a gate; do not assert that it is the SAME gate.
+          - The register has missing pages, with unknown cause and timing; do not invent a razor cut, season, removal motive or paper condition.
+          - The donation register identifies the donor family, not necessarily its members as the people who kept the register. Do not invent physical locations, shop stock, curator identity, family upbringing, precise chronology or an exhaustive investigation.
+          - A directory listing is not evidence of receipt. No established link connects the two letters. No crime is evidenced; do not assert that crime is impossible.
+          - Keep clearly labeled imagined sensory details and production cues separate from evidence. Distinguish the possibilities from actual discoveries in spoken narration. Do not use reconstruction to introduce a new clue.
+          - Prefer a strong, short opening and an earned ending. Avoid artificially stretching the story to meet a length target. Use actual source details and their limits rather than repetitive descriptions.
+          
           STRUCTURE: six chapters with a cold open, introduction of the letter, family album discovery, two possible names, limits of the records, and a thoughtful unresolved ending. Use transitions and callbacks to the exact supplied letter excerpt. Do not summarize the same facts repeatedly to fill time. Target 1200–1450 spoken English words (roughly 9–12 minutes depending on delivery). If the material cannot sustain that length naturally, write a shorter complete story rather than inventing or padding. Use simple chapter headings, clearly mark any nonspoken visual or sound cues, and end with a final spoken line. No Korean, self-rating, lengthy audit, alternative draft, or extra commentary. Output the full narration in one response."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":3000,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
@@ -80,7 +90,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer craft long-form rehearsal v1.8\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft long-form editorial revision v1.9\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
