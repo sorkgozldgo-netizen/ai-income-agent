@@ -29,7 +29,22 @@ jobs:
               sys.exit("STOP: existing Gemini secret not configured.")
           model = "gemini-3.5-flash-lite"
           # Public-safe synthetic pilot only. Never add unreleased scripts or personal data.
-          prompt = """You are a mystery documentary script editor. Rewrite this fictional test scene into a compelling 30-second spoken opening, in English with natural Korean subtitles. Open with an intriguing contradiction, use varied sentence rhythm, and end with an earned question. Source: a fictional lighthouse lamp is shining, the keeper is absent, and the cause is unknown. Modest atmosphere and clearly marked reconstruction are permitted. Do not invent evidence or determine the cause. Return English narration, Korean subtitles and a brief distinction between source facts and invented atmosphere. This is a fictional benchmark, not an actual episode."""
+          prompt = """You are the mystery documentary writer for Weird Sketchbook. This is a deliberate practice exercise, not model weight training. Your job is to outperform the previous draft using the craft rules and editorial feedback below.
+          
+          FACT CARD: Fictional lighthouse benchmark. The lamp is shining. The keeper is absent. The cause is unknown. Nothing else is established.
+          PREVIOUS DRAFT (English): The light is cutting through the dark. Yet, the man meant to tend it is entirely gone. No distress call. No signs of struggle. Just a warm, perfectly functioning lamp burning in an abandoned room. How does a beacon keep burning when the keeper has vanished?
+          EDITOR FEEDBACK: Good immediate contrast and sound design. But no distress call, no struggle, an abandoned room, and perfectly functioning machinery are not established. Do not transform invented atmosphere into evidence. The last question emphasizes a potentially ordinary technical matter instead of the human mystery.
+          
+          CRAFT PRACTICE:
+          1. Cold open: begin with a concrete image or contradiction in the first two sentences, not a date or generic greeting.
+          2. Information gap: reveal established facts in a deliberate order, with each sentence changing what the listener understands. Do not repeat the same question.
+          3. Human stakes: let the missing human presence carry the emotion. Do not assert unknown emotions, last actions, or imagined testimony.
+          4. Spoken rhythm: alternate short beats with longer flowing sentences; use pauses and natural words. Avoid trailer cliches, stock horror adjectives, and overexplaining.
+          5. Sensory restraint: one or two cinematic sound cues and, if useful, a clearly labeled imagined/reconstructed detail. No invented evidence, even as an absence claim. Sound cues are production choices, not historical assertions.
+          6. Ending: leave a precise unresolved human question or a resonant final line. No false solution, artificial twist, or supernatural claim.
+          ORIGINAL MICRO-EXAMPLE (unrelated fictional object): Flat: A clock was still running and the owner was not there. Better: The clock kept its rhythm. The only thing the room could not tell us was where its owner had gone. Use the technique, not these words.
+          SELF-CHECK silently before answering: each factual assertion must follow from the fact card; remove any unsupported assertion; mark reconstruction at the point of use. English narration should be approximately 55–70 words, easy to speak in 30 seconds; Korean should sound like native documentary subtitles, not literal translation.
+          OUTPUT: (A) revised English narration; (B) corresponding Korean subtitles; (C) up to three short visual/audio cues; (D) compact fact/reconstruction audit and two concrete changes from the previous draft. No extra versions or ratings."""
           payload = {"contents":[{"parts":[{"text":prompt}]}],"generationConfig":{"maxOutputTokens":1500,"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
           req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models/"+model+":generateContent",data=json.dumps(payload).encode(),headers={"x-goog-api-key":key,"Content-Type":"application/json"},method="POST")
           try:
@@ -55,7 +70,7 @@ jobs:
               sys.exit("STOP: incomplete or empty output.")
           # Public repository: only a synthetic benchmark can be included in the run summary.
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-              out.write("# We Media Writer pilot\n\nModel: "+model+"\n\n")
+              out.write("# We Media Writer craft workshop v1.3\n\nModel: "+model+"\n\n")
               out.write(answer.replace(key,"[REDACTED]")+"\n")
               out.write("\nAPI response received. Billing status is not proven by HTTP success.\n")
           print("PILOT_RESULT_JSON: "+json.dumps(answer.replace(key,"[REDACTED]"),ensure_ascii=True).replace("::", "\\u003a\\u003a"))
