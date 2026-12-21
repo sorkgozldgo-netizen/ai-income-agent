@@ -7,8 +7,8 @@ name: We Finance v0.1
         type: choice
         options: [demo, live]
         default: demo
-  schedule:
-    - cron: '53 1 * * *'
+# paused   schedule:
+# paused     - cron: '53 1 * * *'
 permissions: {}
 concurrency:
   group: we-finance
