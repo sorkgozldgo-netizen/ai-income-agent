@@ -1,7 +1,7 @@
 name: We Communication Engine v0.3
 "on":
-  push:
-    paths: ['.github/workflows/we-communication.yml']
+# paused   push:
+# paused     paths: ['.github/workflows/we-communication.yml']
   workflow_dispatch:
     inputs:
       mode:
@@ -9,8 +9,8 @@ name: We Communication Engine v0.3
         type: choice
         options: [demo, live]
         default: demo
-  schedule:
-    - cron: '11 2 * * *'
+# paused   schedule:
+# paused     - cron: '11 2 * * *'
 permissions:
   actions: read
 concurrency:
