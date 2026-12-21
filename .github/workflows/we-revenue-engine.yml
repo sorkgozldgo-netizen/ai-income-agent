@@ -289,7 +289,8 @@ jobs:
               mode=os.getenv('MODE','inspect')
               if mode=='demo': notify(VERSION+' | 오프라인 모의 검사 통과 / 외부 상품 변경 없음'); return
               if mode not in ('inspect','repair'): raise ValueError('mode')
-              msg,failed=operate(mode,os.getenv('TOKEN','')); notify(msg)
+              msg,failed=operate(mode,os.getenv('TOKEN',''))
+              if failed or os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify(msg)
               if failed: raise SystemExit('Engine incomplete; see private report')
           if __name__=='__main__':
               try: main()
