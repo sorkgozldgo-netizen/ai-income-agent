@@ -1,10 +1,10 @@
 name: We Revenue Dashboard v0.2 - Market feedback
 "on":
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/we-revenue-dashboard.yml']
-  schedule:
-    - cron: '13 0,12 * * *'
+# paused   push:
+# paused     paths: ['.github/workflows/we-revenue-dashboard.yml']
+# paused   schedule:
+# paused     - cron: '13 0,12 * * *'
 permissions:
   actions: read
   contents: read
