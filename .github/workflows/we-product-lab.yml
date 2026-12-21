@@ -139,7 +139,7 @@ jobs:
             const lines=['We Product Lab v0.1 | 신규 상품 후보',new Date().toLocaleString('sv-SE',{timeZone:'Asia/Seoul'})+' KST','모드: '+mode];
             for(const r of rows)lines.push(r.id+': '+(r.error||('일치 검색 표본 '+r.sample+' / USD 중앙값 '+(r.median??'없음')+(r.degraded?' / 검색 제한':'') )));
             lines.push(selected?'선정: '+selected.label+' / 함수 모의 검사 통과 / 가격 제안 '+selected.price+' USDC':'선정 보류: 비교 가능한 정상 검색 표본 없음','기존 검증 템플릿 기반 자동 조립, 생성 AI 호출 없음. 검색 표본은 구매 수요가 아님.','배포·상품 등록·결제·송금 없음. 결과물은 GitHub 실행 Artifacts에 저장 예정.');
-            await notify(lines.join('\n'));
+            if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') await notify(lines.join('\n'));
             if(mode==='live'&&rows.every(r=>r.error))throw Error('all market requests failed');
           }
           main().catch(()=>{console.error('Lab stopped; see configuration and market report. No automatic retry.');process.exitCode=1;});
