@@ -1,10 +1,10 @@
 name: We Learning Engine v0.1
 "on":
-  push:
-    paths: ['.github/workflows/we-learning.yml']
+# paused   push:
+# paused     paths: ['.github/workflows/we-learning.yml']
   workflow_dispatch:
-  schedule:
-    - cron: '51 1 * * *'
+# paused   schedule:
+# paused     - cron: '51 1 * * *'
 permissions:
   actions: read
 concurrency:
