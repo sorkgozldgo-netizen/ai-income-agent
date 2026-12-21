@@ -133,7 +133,7 @@ jobs:
                   if sha: body['sha']=sha
                   result=gh(DEST,'/contents/'+PATH,dest,body,'PUT')
                   if not isinstance(result.get('commit',{}).get('sha'),str): raise ValueError('commit not confirmed')
-              notify(VERSION+' | 비공개 운영 기록 동기화\n'+report(data,added)+'\n저장: 실행 ID·시각·상태만. AI 호출·주문·결제·송금 없음. 실행 성공은 수익이 아님.')
+              if os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify(VERSION+' | 비공개 운영 기록 동기화\n'+report(data,added)+'\n저장: 실행 ID·시각·상태만. AI 호출·주문·결제·송금 없음. 실행 성공은 수익이 아님.')
 
           def selftest():
               f=FILES[0]; raw={'id':1,'run_attempt':1,'status':'completed','conclusion':'failure','updated_at':'2026-12-07T03:00:00Z','display_title':'PRIVATE INPUT MUST NOT BE SAVED'}
