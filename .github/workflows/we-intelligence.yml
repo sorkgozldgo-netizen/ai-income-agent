@@ -7,8 +7,8 @@ name: We Intelligence v0.1
         type: choice
         options: [demo, live]
         default: demo
-  schedule:
-    - cron: '43 0 * * *'
+# paused   schedule:
+# paused     - cron: '43 0 * * *'
 permissions: {}
 concurrency:
   group: we-intelligence
