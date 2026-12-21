@@ -7,8 +7,8 @@ name: We Revenue Tracker v0.2
         type: choice
         options: [demo, live]
         default: demo
-  schedule:
-    - cron: '29 */6 * * *'
+# paused   schedule:
+# paused     - cron: '29 */6 * * *'
 permissions: {}
 concurrency:
   group: we-revenue-tracker
