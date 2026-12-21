@@ -140,7 +140,7 @@ jobs:
                   for ident,amount,scope,deadline,asset in candidates:
                       kst=dt.datetime.fromisoformat(deadline.replace('Z','+00:00')).astimezone(dt.timezone(dt.timedelta(hours=9))).strftime('%m/%d %H:%M KST')
                       lines.append('https://wurk.fun/custom/'+ident+' | '+amount+' '+asset+' ('+('전체 보상금' if scope=='gross_pool' else '1인 표시' if scope=='legacy_per_worker' else '범위 미확인')+') / 마감 '+kst)
-                  notify(lines)
+                  if os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify(lines)
           if __name__=='__main__':
               try: main()
               except Exception: raise SystemExit('WURK scan stopped: API or validation failure. No writes sent.') from None
