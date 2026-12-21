@@ -1,10 +1,10 @@
 name: We Owner Brief v0.1
 "on":
-  push:
-    paths: ['.github/workflows/we-owner-brief.yml']
+# paused   push:
+# paused     paths: ['.github/workflows/we-owner-brief.yml']
   workflow_dispatch:
-  schedule:
-    - cron: '25 2 * * *'
+# paused   schedule:
+# paused     - cron: '25 2 * * *'
 permissions: {}
 concurrency:
   group: we-owner-brief
