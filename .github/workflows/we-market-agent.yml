@@ -205,7 +205,7 @@ jobs:
                       calls+=1
                       out=generate(brief(x))
                       if out:
-                          notify('We Market Agent v1.1 자동 초안 (미제출)\n표시 순보상: '+money(x['netReward'])+' USDC\nhttps://taskmarket.dev/tasks/'+x['id']+'\n\n'+out+'\n\n품질·무료 참여·지급 조건 별도 검증 필요. 신청·제출 없음.')
+                          if os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify('We Market Agent v1.1 자동 초안 (미제출)\n표시 순보상: '+money(x['netReward'])+' USDC\nhttps://taskmarket.dev/tasks/'+x['id']+'\n\n'+out+'\n\n품질·무료 참여·지급 조건 별도 검증 필요. 신청·제출 없음.')
                           seen[key]=now().isoformat(); made+=1
                       else: dr['초안 검사 불통과']+=1
                   except Exception: dr['초안 처리 오류']+=1
