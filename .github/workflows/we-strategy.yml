@@ -187,7 +187,7 @@ jobs:
                   lines.append(execute(d,sha,k,day,int(os.environ['GITHUB_RUN_ID']),mem,token))
               else: lines.append('자동 배정 0건 / 조회 또는 조건 미충족')
               lines.append('고정 내부 과제만 선정. 기존 수동 작업과 의미상 중복 가능. 실제 주문·납품·결제·송금 없음. Strategy AI 호출 0회; Core 배정 시 최대 5회 시도. 무료 프로젝트 설정은 실제 요금 보장이 아님.')
-              notify('\n'.join(lines))
+              if os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify('\n'.join(lines))
           if __name__=='__main__':
               import sys
               if '--offline-test' in sys.argv: selftest()
