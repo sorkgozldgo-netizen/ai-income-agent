@@ -285,7 +285,7 @@ jobs:
            with ThreadPoolExecutor(max_workers=4) as pool: results=list(pool.map(lambda n:scan(n,now,address),SOURCES))
            msg=report(results,now,make_scan(now))
            print(msg)
-           notify(msg)
+           if os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch': notify(msg)
            if all(n is None for _,n,_,_,*rest in results): raise SystemExit('All market queries failed')
           if __name__=='__main__':
            try: main()
