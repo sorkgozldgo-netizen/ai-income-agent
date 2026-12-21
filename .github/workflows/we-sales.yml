@@ -1,15 +1,15 @@
 name: We Sales v0.2
 "on":
-  push:
-    paths: ['.github/workflows/we-sales.yml']
+# paused   push:
+# paused     paths: ['.github/workflows/we-sales.yml']
   workflow_dispatch:
     inputs:
       mode:
         type: choice
         options: [demo, live]
         default: live
-  schedule:
-    - cron: '57 1 * * *'
+# paused   schedule:
+# paused     - cron: '57 1 * * *'
 permissions:
   contents: read
 concurrency:
