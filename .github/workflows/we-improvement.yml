@@ -7,8 +7,8 @@ name: We Improvement v0.1
         type: choice
         options: [demo, live]
         default: demo
-  schedule:
-    - cron: '13 1 * * *'
+# paused   schedule:
+# paused     - cron: '13 1 * * *'
 permissions:
   actions: read
 concurrency:
